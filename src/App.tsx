@@ -11,6 +11,18 @@ import { TrustSection } from './components/sections/TrustSection'
 import { FeaturesSection } from './components/sections/FeaturesSection'
 import { MapSection } from './components/sections/MapSection'
 import { colors, motion, spacing } from './theme/tokens'
+import { isReducedMotion, subscribeToReducedMotion } from './lib/a11yMotion.js'
+
+// ── Boot-time reduced-motion setup (issue #1102) ─────────────────────────────
+// Apply `data-reduced-motion` on the root element immediately (before first
+// paint) so CSS rules can read it without waiting for a React render, and keep
+// it in sync with OS changes without a page reload.
+if (typeof document !== 'undefined') {
+  document.documentElement.dataset.reducedMotion = isReducedMotion() ? '1' : '0'
+  subscribeToReducedMotion((reduced) => {
+    document.documentElement.dataset.reducedMotion = reduced ? '1' : '0'
+  })
+}
 
 function AppContent() {
   const [visibleElements, setVisibleElements] = useState<Set<number>>(new Set())

@@ -3,6 +3,7 @@ import { createOverlayRenderer } from "../lib/offscreenCanvas.ts";
 import { CrossRouteResourceManager, MapboxGLResourceManager } from "../lib/memoryLeakFixes.ts";
 import { DEFAULT_LONG_TASK_THRESHOLDS, LongTaskMonitor } from "../lib/mainThreadOptimization.ts";
 import ClusteredMapLayer from "./ClusteredMapLayer.jsx";
+import { useReducedMotion } from "../hooks/useReducedMotion.js";
 
 const MAP_WIDTH = 1140;
 const MAP_HEIGHT = 540;
@@ -60,6 +61,8 @@ export default function CommunityMap({
   const [mapStatus, setMapStatus] = useState("operational"); // 'operational' | 'updating' | 'anomaly'
   const [statusMessage, setStatusMessage] = useState(null);
   const hasOverlay = overlays !== undefined;
+  // Gate all SVG/SMIL/canvas animations when reduced motion is preferred (#1102).
+  const reduced = useReducedMotion();
 
   useEffect(() => {
     const mapboxMgr = getMapboxManager();
@@ -256,7 +259,7 @@ export default function CommunityMap({
         strokeWidth="3"
         strokeLinecap="round"
         strokeDasharray="9 11"
-        style={{ animation: "mddash 1.4s linear infinite" }}
+        style={reduced ? undefined : { animation: "mddash 1.4s linear infinite" }}
       />
       <path
         d="M560 300 Q700 280 820 200"
@@ -265,7 +268,7 @@ export default function CommunityMap({
         strokeWidth="3"
         strokeLinecap="round"
         strokeDasharray="9 11"
-        style={{ animation: "mddash 1.7s linear infinite" }}
+        style={reduced ? undefined : { animation: "mddash 1.7s linear infinite" }}
       />
       <path
         d="M560 300 Q620 400 760 420"
@@ -274,24 +277,14 @@ export default function CommunityMap({
         strokeWidth="3"
         strokeLinecap="round"
         strokeDasharray="9 11"
-        style={{ animation: "mddash 1.2s linear infinite" }}
+        style={reduced ? undefined : { animation: "mddash 1.2s linear infinite" }}
       />
 
       {/* Responder pins */}
       <g>
         <circle cx="360" cy="210" r="9" fill="#3F8487" opacity="0.35">
-          <animate
-            attributeName="r"
-            values="9;26;9"
-            dur="3.2s"
-            repeatCount="indefinite"
-          />
-          <animate
-            attributeName="opacity"
-            values="0.4;0;0.4"
-            dur="3.2s"
-            repeatCount="indefinite"
-          />
+          {!reduced && <animate attributeName="r" values="9;26;9" dur="3.2s" repeatCount="indefinite" />}
+          {!reduced && <animate attributeName="opacity" values="0.4;0;0.4" dur="3.2s" repeatCount="indefinite" />}
         </circle>
         <circle
           cx="360"
@@ -304,18 +297,8 @@ export default function CommunityMap({
       </g>
       <g>
         <circle cx="820" cy="200" r="9" fill="#7357FF" opacity="0.35">
-          <animate
-            attributeName="r"
-            values="9;24;9"
-            dur="3.6s"
-            repeatCount="indefinite"
-          />
-          <animate
-            attributeName="opacity"
-            values="0.4;0;0.4"
-            dur="3.6s"
-            repeatCount="indefinite"
-          />
+          {!reduced && <animate attributeName="r" values="9;24;9" dur="3.6s" repeatCount="indefinite" />}
+          {!reduced && <animate attributeName="opacity" values="0.4;0;0.4" dur="3.6s" repeatCount="indefinite" />}
         </circle>
         <circle
           cx="820"
@@ -328,18 +311,8 @@ export default function CommunityMap({
       </g>
       <g>
         <circle cx="760" cy="420" r="9" fill="#FF7A6B" opacity="0.35">
-          <animate
-            attributeName="r"
-            values="9;24;9"
-            dur="2.8s"
-            repeatCount="indefinite"
-          />
-          <animate
-            attributeName="opacity"
-            values="0.4;0;0.4"
-            dur="2.8s"
-            repeatCount="indefinite"
-          />
+          {!reduced && <animate attributeName="r" values="9;24;9" dur="2.8s" repeatCount="indefinite" />}
+          {!reduced && <animate attributeName="opacity" values="0.4;0;0.4" dur="2.8s" repeatCount="indefinite" />}
         </circle>
         <circle
           cx="760"
@@ -354,18 +327,8 @@ export default function CommunityMap({
       {/* Central request pin */}
       <g>
         <circle cx="560" cy="300" r="14" fill="#FF7A6B" opacity="0.3">
-          <animate
-            attributeName="r"
-            values="14;40;14"
-            dur="2.4s"
-            repeatCount="indefinite"
-          />
-          <animate
-            attributeName="opacity"
-            values="0.5;0;0.5"
-            dur="2.4s"
-            repeatCount="indefinite"
-          />
+          {!reduced && <animate attributeName="r" values="14;40;14" dur="2.4s" repeatCount="indefinite" />}
+          {!reduced && <animate attributeName="opacity" values="0.5;0;0.5" dur="2.4s" repeatCount="indefinite" />}
         </circle>
         <circle
           cx="560"
