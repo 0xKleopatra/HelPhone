@@ -34,6 +34,25 @@
   --color-footer-dim: #9fb4ab;
   --color-footer-label: #6f857c;
 
+  /* — Brand tokens for component styles. themeEngine never overrides these,
+     so coral keeps its emergency meaning in every theme. — */
+  --hp-coral: #ff7a6b;
+  --hp-purple: #7357ff;
+  --hp-teal: #3f8487;
+  --hp-teal-deep: #234b4e;
+  --hp-forest: #1c2c24;
+  --hp-cream: #ece0cc;
+  --hp-cream-text: #f4ecdc;
+  --hp-cream-soft: #f2ecdc;
+  --hp-sage: #a2a586;
+  --hp-teal-light: #8fc3c2;
+  --hp-teal-muted: #7fb8ba;
+  --hp-purple-soft: #b3a6ff;
+  --hp-purple-light: #a99bff;
+  --hp-ink: #2a2620;
+  --hp-ink-secondary: #5a554c;
+  --hp-white: #fff;
+
   /* Semantic aliases */
   --color-bg: var(--color-cream);
   --color-bg-dark: var(--color-primary-dark);

@@ -24,6 +24,7 @@ import { getSqlCache, invalidateIncident } from '../lib/sqlCache.ts'
 import { DispatchQueue, toQueuePriority, type QueueMetrics, type ShedEvent } from '../../src/lib/dispatchQueue.ts'
 import { buildOpenTodaySlice } from '../lib/openTodaySlice.ts'
 import { haversineKm } from '../lib/geo.ts'
+import { INCIDENT_STATUS, INCIDENT_STATUS_VALUES } from '../../src/lib/field/statusVocabulary.js'
 import { loadDispatchConfig, type DispatchConfig } from '../lib/dispatchConfig.ts'
 import { recordDispatchShed } from '../indexer/auditStreamer.js'
 import {
@@ -35,7 +36,7 @@ import {
 // ── Zod Schemas for Incident REST surface ───────────────────────────────────
 
 const prioritySchema = z.enum(['low', 'normal', 'high', 'critical'])
-const statusSchema = z.enum(['open', 'assigned', 'acknowledged', 'resolved'])
+const statusSchema = z.enum(INCIDENT_STATUS_VALUES)
 const locationSchema = z.object({
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
@@ -667,7 +668,7 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
     }
 
     try {
-      const incident = domainStore.createIncident({ id: incidentId, status: 'open', priority: 'critical', location })
+      const incident = domainStore.createIncident({ id: incidentId, status: INCIDENT_STATUS.OPEN, priority: 'critical', location })
       invalidateIncident(incident.id)
       return res.status(201).json({ status: 'created', incident })
     } catch (error) {

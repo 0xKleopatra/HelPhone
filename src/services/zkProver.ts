@@ -4,6 +4,7 @@
  */
 
 import { api, ApiRequestOptions } from './api';
+import { addressToField } from '../lib/zkAddress';
 
 export interface ProofZone {
   boxXMin: string;
@@ -173,27 +174,10 @@ class ZKProverService {
       box_y_min: normalizedZone.boxYMin,
       box_y_max: normalizedZone.boxYMax,
       campaign_id: campaignId,
-      recipient_address: this.addressToField(recipientAddress),
+      recipient_address: addressToField(recipientAddress),
     };
 
     return await this.requestProof(inputs);
-  }
-
-  /**
-   * Convert Stellar address to field element
-   */
-  private addressToField(stellarAddress: string): string {
-    // Simplified implementation - actual implementation would use StrKey.decodeEd25519PublicKey
-    // For now, return a placeholder implementation
-    const FIELD_PRIME = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
-    
-    // Create a deterministic hash from the address
-    let hash = 0n;
-    for (let i = 0; i < stellarAddress.length; i++) {
-      hash = (hash * 31n + BigInt(stellarAddress.charCodeAt(i))) % FIELD_PRIME;
-    }
-    
-    return String(hash);
   }
 
   /**

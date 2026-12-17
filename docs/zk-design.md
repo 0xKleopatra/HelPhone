@@ -168,6 +168,34 @@ Each proof type shows:
 - **Prover privacy**: WASM runs locally; private inputs never leave the browser.
 - **DoS**: proof verification has a fixed gas cost; nullifier set prevents duplicate submissions.
 
+## Recipient address encoding
+
+`circuits/src/main.nr` takes `recipient_address` as a public `Field`. The client
+computes it in `src/lib/zkAddress.ts` (used by both `src/lib/zk.ts` and
+`src/services/zkProver.ts`):
+
+1. The address must be a valid ed25519 account address (`G...`). Contract,
+   muxed and malformed addresses throw before any proof request.
+2. Decode it to the 32-byte public key.
+3. Read the bytes big-endian and reduce mod the BN254 scalar prime.
+
+Golden vectors live in `test/fixtures/zk-address-vectors.json` and are repeated
+as a Noir test in `circuits/src/main.nr`.
+
+### Migration: placeholder proofs are invalid
+
+`src/services/zkProver.ts` previously sent a character hash of the address
+string as `recipient_address`. A proof made that way does not commit to the
+recipient account. Discard any such proof, including cached ones, and generate
+it again; do not submit it.
+
+### Open gap: the vault does not check the recipient
+
+`aegis_vault.claim_aid` verifies the proof but does not compare the
+`recipient_address` public input (bytes 160..192) with the `recipient` it pays.
+Until it does, the encoding above binds the proof to an address without the
+contract enforcing that binding.
+
 ## WASM Linear Memory Pool (`src/lib/wasmMemory.ts`)
 
 Proving is memory-heavy: Barretenberg allocates CRS + witness buffers in WASM linear memory. Repeated `generateProof()` calls without recycling cause page thrashing and browser OOM.
