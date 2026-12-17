@@ -11,6 +11,8 @@ import { useRadioBridge } from "../hooks/useRadioBridge";
 import { useNfcCheckIn } from "../hooks/useNfcCheckIn";
 import { useHardwareSOS } from "../hooks/useHardwareSOS";
 import { useRuggedMode } from "../hooks/useRuggedMode";
+import { useFieldPowerManager } from "../hooks/useFieldPowerManager.js";
+import { useReducedMotion } from "../hooks/useReducedMotion.js";
 import { queueDepth, PRIO } from "../lib/field/offlineQueue";
 import { getTransport, transportBadge } from "../lib/field/transportEstimator";
 import { MSG } from "../lib/radio/protocol";
@@ -177,10 +179,11 @@ function CharMarker({
 
 function MapController({ center, zoom = 14 }) {
   const { current: map } = useMap();
+  const reduced = useReducedMotion();
   useEffect(() => {
     if (center && map)
-      map.flyTo({ center: [center[1], center[0]], zoom, duration: 1200 });
-  }, [center, zoom, map]);
+      map.flyTo({ center: [center[1], center[0]], zoom, duration: reduced ? 0 : 1200 });
+  }, [center, zoom, map, reduced]);
   return null;
 }
 
@@ -989,7 +992,7 @@ function TrackingScreen({
                 height: "8px",
                 borderRadius: "50%",
                 background: isArrived ? "#3F8487" : "#7357FF",
-                animation: isArrived
+                animation: isArrived || motionReduced
                   ? "none"
                   : "mdblink 1.4s steps(1) infinite",
               }}
@@ -1737,6 +1740,39 @@ export default function Help() {
   const radio = useRadioBridge();
   const nfc = useNfcCheckIn({ responderId: activeWalletAddress || "anonymous" });
 
+  // ── Reduced-motion gate (#1102) ───────────────────────────────────────────
+  // Exposes the user override so the field-tools card can offer a toggle.
+  const {
+    reduced: motionReduced,
+    override: motionOverride,
+    setOverride: setMotionOverride,
+  } = useReducedMotion({ exposeOverride: true });
+
+  // ── Field Power Manager (#1105) ───────────────────────────────────────────
+  // Active when the responder has accepted an incident (lastOfferReceipt is set).
+  // We read requesterLocation lazily via a ref to avoid a dependency loop —
+  // requesterLocation is only stable after acceptRequest resolves.
+  const requesterLocationRef = useRef(null);
+  const fieldPower = useFieldPowerManager({
+    active: !!lastOfferReceipt,
+    // No shelter geofence in field mode — pass null so useGeofencing skips
+    // the polygon watch; distance-to-incident drives the tier instead.
+    shelterId: null,
+    incidentLat: requesterLocationRef.current?.[0] ?? null,
+    incidentLng: requesterLocationRef.current?.[1] ?? null,
+    velocityMps: 0, // updated below via GPS fix when available
+    deviceTempCelsius: null, // browser DeviceTemperature API not yet standard
+    onTelemetry: (event) => {
+      // Fire-and-forget; failures are non-critical for field operation.
+      api.post("/api/field/telemetry", event).catch(() => {});
+    },
+  });
+
+  // Keep the ref in sync so fieldPower re-renders pick up the latest location.
+  useEffect(() => {
+    requesterLocationRef.current = requesterLocation;
+  }, [requesterLocation]);
+
   useEffect(() => {
     const handleOnline = () => setOnline(true);
     const handleOffline = () => setOnline(false);
@@ -2177,6 +2213,20 @@ export default function Help() {
     address,
     radiusMeters = 3000,
   }) {
+    // ── Thermal gate (#1105): defer WASM proving when device is too hot ──────
+    const gate = fieldPower.proofGate(campaignId);
+    if (gate.deferred) {
+      setZkStatus("idle");
+      pushZkLog(`Proving deferred — ${gate.reason ?? "device thermal limit"}`);
+      // thermalDeferredNotice is already set by proofGate; UI banner reads it.
+      return null;
+    }
+    // Serve from epoch cache without re-running WASM.
+    if (gate.action === "SERVE_FROM_CACHE") {
+      pushZkLog("Proof served from epoch cache");
+      return gate.proof;
+    }
+
     const zone = buildLocationProofZone({ lat, lng, radiusMeters });
     setZkStatus("proving");
     setZkError("");
@@ -2198,6 +2248,8 @@ export default function Help() {
       zone,
       createdAt: new Date().toISOString(),
     };
+    // Cache the completed proof so the thermal gate can serve it on future calls.
+    fieldPower.recordCachedProof(campaignId, checkpoint);
     setZkProof(checkpoint);
     setZkStatus("proved");
     pushZkLog("Private location proof ready");
@@ -2855,6 +2907,22 @@ export default function Help() {
               >
                 Rugged {rugged.enabled ? "ON" : "OFF"}
               </button>
+              <button
+                type="button"
+                className={styles["hp-fieldops-btn"]}
+                role="switch"
+                aria-checked={motionReduced}
+                aria-label="Reduce motion — disable animations for vestibular comfort"
+                data-testid="reduced-motion-toggle"
+                onClick={() => {
+                  // Cycle: OS default → force-reduce → force-allow → OS default
+                  if (motionOverride === null) setMotionOverride(true);
+                  else if (motionOverride === true) setMotionOverride(false);
+                  else setMotionOverride(null);
+                }}
+              >
+                Motion {motionOverride === null ? "AUTO" : motionReduced ? "OFF" : "ON"}
+              </button>
             </div>
             <div
               style={{
@@ -2869,7 +2937,28 @@ export default function Help() {
                 ? ` · SOS ${new Date(sosDispatchedAt).toLocaleTimeString()}`
                 : ""}
               {sos.pttActive ? " · PTT live" : ""}
+              {fieldPower.samplingTier
+                ? ` · GPS ${fieldPower.samplingTier.accuracy}`
+                : ""}
             </div>
+            {fieldPower.thermalDeferredNotice && (
+              <div
+                role="status"
+                data-testid="thermal-deferred-notice"
+                style={{
+                  marginTop: "6px",
+                  padding: "5px 8px",
+                  borderRadius: "6px",
+                  fontSize: "10.5px",
+                  fontWeight: 700,
+                  color: "#FF7A6B",
+                  background: "rgba(255,122,107,0.12)",
+                  border: "1px solid rgba(255,122,107,0.3)",
+                }}
+              >
+                ⚠ Proving deferred — device too hot
+              </div>
+            )}
           </div>
 
           <div
@@ -2903,7 +2992,7 @@ export default function Help() {
                         ? "rgba(242,236,220,0.28)"
                         : "#B3A6FF",
                   animation:
-                    zkStatus === "proving" || zkStatus === "recording"
+                    !motionReduced && (zkStatus === "proving" || zkStatus === "recording")
                       ? "mdblink 1.2s steps(1) infinite"
                       : "none",
                 }}
