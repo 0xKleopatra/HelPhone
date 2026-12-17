@@ -32,6 +32,11 @@ import { createDocsRouter } from './routes/docs.js'
 import { apiVersionMiddleware } from './middleware/apiVersion.ts'
 import { eventsRouter } from './routes/events.js'
 import { attachTelemetryWebSocket } from './telemetry.js'
+import { zkRouter } from './routes/zk.js'
+import { createOGPreviewRouter } from './routes/ogPreview.js'
+import { createSupplyChainRouters } from './routes/supplyChainSecurity.js'
+import { getRedis } from './lib/redis.js'
+import { startIndexerBootstrap, getIndexerBootstrapStatus } from './bootstrap/indexer.ts'
 
 /* Cross-Origin-Opener-Policy: same-origin */
 /* Cross-Origin-Embedder-Policy: credentialless */
@@ -92,6 +97,23 @@ app.use('/api/federation', apiVersionMiddleware('v0'), federationRouter)
 app.use('/docs', createDocsRouter())
 app.use('/api/events', eventsRouter)
 
+// #1115: Mount the ZK, OG-preview and supply-chain routes in production.
+app.use('/zk', zkRouter)
+
+const ogRedis = await getRedis()
+if (ogRedis) {
+  const ogClient = ogRedis as unknown as {
+    getBuffer(key: string): Promise<Buffer | null>
+    setex(key: string, ttl: number, buf: Buffer): Promise<unknown>
+    del(key: string): Promise<number>
+  }
+  app.use('/api/og-preview', createOGPreviewRouter(ogClient))
+}
+
+const { api: supplyChainApi, metrics: supplyChainMetrics } = createSupplyChainRouters()
+app.use('/api/supply-chain', apiVersionMiddleware('v1'), supplyChainApi)
+app.use('/metrics/security', supplyChainMetrics)
+
 const stateExporter = new SorobanStateExporter()
 
 // Health Check Endpoints
@@ -99,8 +121,21 @@ app.get('/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok', server: 'helphone-indexer-server', timestamp: new Date().toISOString() })
 })
 
-app.get('/zk/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ready', ready: true })
+app.get('/readyz', (_req: Request, res: Response) => {
+  const indexer = getIndexerBootstrapStatus()
+  const ready = !indexer.renewalSuspended
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ready' : 'not_ready',
+    indexer: {
+      leader: indexer.leader,
+      lastIndexedLedger: indexer.lastIndexedLedger,
+      lastLagSeconds: indexer.lastLagSeconds,
+      renewalSuspended: indexer.renewalSuspended,
+      renewalLastRunAt: indexer.renewalLastRunAt,
+      renewalSpentStroops: indexer.renewalSpentStroops,
+    },
+    timestamp: new Date().toISOString(),
+  })
 })
 
 // Soroban State Export Endpoints
@@ -167,6 +202,23 @@ if (process.env.NODE_ENV !== 'test') {
     // Off-peak VACUUM ANALYZE / REINDEX CONCURRENTLY (opt-in: DB_MAINTENANCE_ENABLED=true)
     if (getMaintenanceConfig().enabled) startMaintenanceScheduler()
     scheduleStateBackup()
+
+    // #1114: start indexer daemon, backfill and rent renewer from bootstrap.
+    if (process.env.SOROBAN_RPC_URL && process.env.INDEXER_CONTRACT_ID && process.env.DATABASE_URL) {
+      void startIndexerBootstrap({
+        rpcUrl: process.env.SOROBAN_RPC_URL,
+        networkPassphrase: process.env.SOROBAN_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015',
+        contractId: process.env.INDEXER_CONTRACT_ID,
+        pollIntervalMs: Number(process.env.INDEXER_POLL_INTERVAL_MS || 15_000),
+        renewalIntervalMs: Number(process.env.INDEXER_RENEWAL_INTERVAL_MS || 60_000),
+        renewalContractIds: (process.env.INDEXER_RENEWAL_CONTRACT_IDS || process.env.INDEXER_CONTRACT_ID)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        rentEnvelopeMaxStroops: Number(process.env.INDEXER_RENT_ENVELOPE_MAX_STROOPS || 0),
+        dbPool: stateExporter as unknown as { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> },
+      } as any).catch((err) => console.error('[bootstrap.indexer] failed to start', err))
+    }
   })
   attachTelemetryWebSocket(server)
   applyKeepAliveTuning(server)

@@ -130,6 +130,53 @@ export function httpRequestFamily(): MetricFamily {
   }
 }
 
+export interface IndexerBootstrapMetrics {
+  leader: boolean
+  lastLagSeconds: number | null
+  renewalSuspended: boolean
+  renewalSpentStroops: number
+}
+
+let indexerBootstrapMetrics: IndexerBootstrapMetrics = {
+  leader: false,
+  lastLagSeconds: null,
+  renewalSuspended: false,
+  renewalSpentStroops: 0,
+}
+
+export function setIndexerBootstrapMetrics(next: IndexerBootstrapMetrics): void {
+  indexerBootstrapMetrics = { ...next }
+}
+
+export function indexerBootstrapMetricFamilies(): MetricFamily[] {
+  return [
+    {
+      name: 'helphone_indexer_leader',
+      help: '1 when this replica holds the indexer leader lock.',
+      type: 'gauge',
+      samples: [{ value: indexerBootstrapMetrics.leader ? 1 : 0 }],
+    },
+    {
+      name: 'helphone_indexer_lag_seconds',
+      help: 'Last observed indexer lag in seconds.',
+      type: 'gauge',
+      samples: [{ value: indexerBootstrapMetrics.lastLagSeconds ?? -1 }],
+    },
+    {
+      name: 'helphone_indexer_renewal_suspended',
+      help: '1 when rent renewal is suspended because the cost envelope was exceeded.',
+      type: 'gauge',
+      samples: [{ value: indexerBootstrapMetrics.renewalSuspended ? 1 : 0 }],
+    },
+    {
+      name: 'helphone_indexer_renewal_spent_stroops',
+      help: 'Total stroops spent on rent renewal by this bootstrap process.',
+      type: 'gauge',
+      samples: [{ value: indexerBootstrapMetrics.renewalSpentStroops }],
+    },
+  ]
+}
+
 export function durationFamilies(): MetricFamily[] {
   const families = new Map<string, MetricFamily>()
   for (const [key, entry] of durations) {
