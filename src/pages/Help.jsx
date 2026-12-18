@@ -64,7 +64,7 @@ import {
   processImage,
   MAX_DIMENSION,
   DEFAULT_QUALITY,
-} from "../lib/imageProcessor.js";
+} from "../lib/imageProcessor.ts";
 import {
   restoreDraft,
   startAutoSave,
