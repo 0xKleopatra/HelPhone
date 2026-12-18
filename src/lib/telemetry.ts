@@ -934,6 +934,42 @@ export function trackSorobanState(
 }
 
 /**
+ * Record a realised ETA observation for the predictiveEtaV2 calibration loop
+ * (ADR-022, issue #1062). Coordinates are bucketed to 0.1° to avoid PII;
+ * no request id or wallet address is ever included.
+ */
+export interface EtaRealizedEvent {
+  /** Estimated minimum minutes at dispatch time. */
+  estimatedMinMin: number
+  /** Estimated maximum minutes at dispatch time. */
+  estimatedMaxMin: number
+  /** Actual elapsed minutes to on-scene arrival. */
+  actualMinutes: number
+  /** Latitude bucketed to 0.1°. */
+  latBucket: number
+  /** Longitude bucketed to 0.1°. */
+  lngBucket: number
+  /** Whether the estimate was produced by the predictiveEtaV2 path. */
+  predictive: boolean
+}
+
+export function recordEtaRealized(event: EtaRealizedEvent): void {
+  const span = tracer.startSpan('eta.realized')
+  try {
+    span.setAttributes({
+      'eta.estimated_min_min': event.estimatedMinMin,
+      'eta.estimated_max_min': event.estimatedMaxMin,
+      'eta.actual_minutes': event.actualMinutes,
+      'eta.lat_bucket': Math.round(event.latBucket * 10) / 10,
+      'eta.lng_bucket': Math.round(event.lngBucket * 10) / 10,
+      'eta.predictive': event.predictive,
+    })
+  } finally {
+    span.end()
+  }
+}
+
+/**
  * Start a blob-worker operation trace (Issue #746)
  */
 export function startBlobWorkerTrace(operationId: string): () => void {
