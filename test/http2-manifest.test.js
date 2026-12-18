@@ -20,6 +20,7 @@ import {
   pushAssetsOverHttp2,
   resolveManifestPath,
 } from '../server/middleware/http2Push.js';
+import { ManifestIntegrityError } from '../src/lib/buildManifestIntegrity.js';
 
 const FIXTURE_MANIFEST = {
   'index.html': {
@@ -296,6 +297,24 @@ describe('manifest store (asset hash sync)', () => {
     // Previous good snapshot is retained; nothing throws.
     expect(snapshot.loaded).toBe(true);
     expect(snapshot.linkHeader).toContain('index-Abc123');
+  });
+
+  it('rejects a tampered manifest and emits no Link header for unverified assets', () => {
+    const target = path.join(distDir, '.vite', 'manifest.json');
+    fs.writeFileSync(target, JSON.stringify(FIXTURE_MANIFEST));
+    const store = createManifestStore({ distDir, refreshIntervalMs: 0 });
+    expect(store.snapshot().linkHeader).toContain('index-Abc123');
+
+    const tampered = JSON.parse(JSON.stringify(FIXTURE_MANIFEST));
+    tampered['index.html'].file = 'assets/index-TAMPERED.js';
+    fs.writeFileSync(target, JSON.stringify(tampered));
+    const future = new Date(Date.now() + 5000);
+    fs.utimesSync(target, future, future);
+
+    const next = store.reload();
+    expect(next.loaded).toBe(true);
+    expect(next.linkHeader).not.toContain('index-TAMPERED');
+    expect(next.assets.some((a) => a.file === 'assets/index-TAMPERED.js')).toBe(false);
   });
 
   it('exposes a constant refresh default', () => {

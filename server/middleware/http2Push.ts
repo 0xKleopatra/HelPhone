@@ -29,6 +29,7 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
+import { verifyManifestIntegrity } from '../../src/lib/buildManifestIntegrity.js'
 
 /** How often the manifest's mtime is re-checked (ms). `0` = on every request. */
 export const DEFAULT_REFRESH_MS = 5_000
@@ -299,14 +300,26 @@ export function createManifestStore(options: ManifestStoreOptions = {}): Manifes
     const key = `${path}|${stat.mtimeMs}|${stat.size}`
     if (!force && key === statKey) return snapshot
 
-    let assets: PushAsset[]
+    let parsed: ViteManifest
     try {
-      assets = collectEntryAssets(parseManifest(raw), collectOptions)
+      parsed = parseManifest(raw)
     } catch (err) {
       // A half-written manifest during a build must never break responses.
       console.warn(`[http2push] ignoring unreadable manifest ${path}: ${(err as Error).message}`)
       return snapshot
     }
+
+    // Integrity gate: never emit Link headers for unverified/tampered manifests.
+    try {
+      verifyManifestIntegrity(parsed as unknown as Record<string, unknown>, { distDir })
+    } catch (err) {
+      console.warn(`[http2push] rejecting unverified manifest ${path}: ${(err as Error).message}`)
+      statKey = key
+      snapshot = { manifestPath: path, mtimeMs: stat.mtimeMs, assets: [], linkHeader: '', loaded: true }
+      return snapshot
+    }
+
+    let assets: PushAsset[] = collectEntryAssets(parsed, collectOptions)
     if (verifyFiles) assets = assets.filter((asset) => existsSync(join(distDir, asset.file)))
 
     statKey = key

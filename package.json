@@ -87,7 +87,7 @@
     "security:sbom": "node scripts/generate-sbom.js --offline --out dist/sbom.json",
     "security:sri": "node scripts/generate-sri-hashes.js --offline --dist dist --out dist/sri-hashes.json",
     "security:sri:verify": "node scripts/generate-sri-hashes.js --verify --dist dist --out dist/sri-hashes.json",
-    "build:release": "vite build && node scripts/license-compliance.js --out dist/licenses.json && node scripts/generate-sbom.js --out dist/sbom.json && node scripts/generate-sri-hashes.js --offline --dist dist --out dist/sri-hashes.json",
+    "build:release": "vite build && npm run verify:manifest && node scripts/license-compliance.js --out dist/licenses.json && node scripts/generate-sbom.js --out dist/sbom.json && node scripts/generate-sri-hashes.js --offline --dist dist --out dist/sri-hashes.json",
     "security:crypto-pins": "node scripts/check-crypto-pins.js",
     "security:reputation-pins": "node scripts/check-reputation-pins.js",
     "security:flag-audit": "node scripts/audit-feature-flags.js --check",
