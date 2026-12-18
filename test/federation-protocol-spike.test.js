@@ -562,3 +562,80 @@ describe('ISP-144 Federation Protocol Spike (#814)', () => {
     })
   })
 })
+
+// ADR-018 — Trust-anchor bootstrapping ceremony (#1068)
+describe('ADR-018 — trust-anchor first-contact bootstrapping', () => {
+  const STATES = { UNTRUSTED: 'untrusted', PINNED: 'pinned', ACTIVE: 'active' }
+
+  function createBootstrapMachine() {
+    let state = STATES.UNTRUSTED
+    let pinnedFingerprint = null
+    let root = null
+
+    return {
+      getState: () => state,
+      pin(fingerprint, bundleRoot) {
+        if (state !== STATES.UNTRUSTED) throw new Error('Already pinned')
+        pinnedFingerprint = fingerprint
+        root = bundleRoot
+        state = STATES.PINNED
+      },
+      activate(outOfBandFingerprint) {
+        if (state !== STATES.PINNED) throw new Error('Must pin before activating')
+        if (outOfBandFingerprint !== pinnedFingerprint) {
+          state = STATES.UNTRUSTED
+          pinnedFingerprint = null
+          root = null
+          return { activated: false, reason: 'fingerprint_mismatch' }
+        }
+        state = STATES.ACTIVE
+        return { activated: true, root }
+      },
+      canProcessEnvelope() {
+        return state === STATES.ACTIVE
+      },
+    }
+  }
+
+  it('new instance starts in UNTRUSTED and cannot process federated envelopes', () => {
+    const machine = createBootstrapMachine()
+    expect(machine.getState()).toBe(STATES.UNTRUSTED)
+    expect(machine.canProcessEnvelope()).toBe(false)
+  })
+
+  it('transitions UNTRUSTED → PINNED after receiving a bundle', () => {
+    const machine = createBootstrapMachine()
+    machine.pin('fp-aabbcc', '0xroot001')
+    expect(machine.getState()).toBe(STATES.PINNED)
+    expect(machine.canProcessEnvelope()).toBe(false)
+  })
+
+  it('transitions PINNED → ACTIVE when out-of-band fingerprint matches', () => {
+    const machine = createBootstrapMachine()
+    machine.pin('fp-aabbcc', '0xroot001')
+    const result = machine.activate('fp-aabbcc')
+    expect(result.activated).toBe(true)
+    expect(machine.getState()).toBe(STATES.ACTIVE)
+    expect(machine.canProcessEnvelope()).toBe(true)
+  })
+
+  it('blocks activation and resets to UNTRUSTED on fingerprint mismatch (tampered root)', () => {
+    const machine = createBootstrapMachine()
+    machine.pin('fp-aabbcc', '0xroot001')
+    const result = machine.activate('fp-tampered')
+    expect(result.activated).toBe(false)
+    expect(result.reason).toBe('fingerprint_mismatch')
+    expect(machine.getState()).toBe(STATES.UNTRUSTED)
+    expect(machine.canProcessEnvelope()).toBe(false)
+  })
+
+  it('ceremony is reproducible: re-pin and re-activate after a failed attempt', () => {
+    const machine = createBootstrapMachine()
+    machine.pin('fp-aabbcc', '0xroot001')
+    machine.activate('fp-wrong') // fails, resets to UNTRUSTED
+    machine.pin('fp-aabbcc', '0xroot001') // re-pin
+    const result = machine.activate('fp-aabbcc')
+    expect(result.activated).toBe(true)
+    expect(machine.getState()).toBe(STATES.ACTIVE)
+  })
+})
