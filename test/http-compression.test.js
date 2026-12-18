@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import zlib from 'zlib';
-import { COMPRESSION_THRESHOLD, shouldCompress, getPreferredEncoding, isBinaryContentType, isAlreadyCompressed, measureCompressionSavings } from '../server/middleware/compression.js';
+import { COMPRESSION_THRESHOLD, shouldCompress, getPreferredEncoding, isBinaryContentType, isAlreadyCompressed, measureCompressionSavings } from '../server/middleware/compression.ts';
 
 function mockReq(overrides = {}) {
   return { method: 'GET', url: '/api/test', originalUrl: '/api/test', headers: { 'accept-encoding': 'br, gzip, deflate', ...overrides.headers }, ...overrides };

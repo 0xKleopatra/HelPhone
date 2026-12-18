@@ -5,7 +5,7 @@ import {
   createCorsMiddleware,
   MAX_AGE,
   ALLOWED_METHODS,
-} from "../server/middleware/cors.js";
+} from "../server/middleware/cors.ts";
 import { compileOriginPattern, parseAllowedOrigins } from "../server/env.js";
 
 // Helper to make mock req/res/next
