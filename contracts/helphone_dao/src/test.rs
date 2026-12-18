@@ -643,3 +643,20 @@ fn disburse_aid_guards_admin_staleness_and_dust() {
     );
     assert_eq!(TokenClient::new(&o.c.env, &o.usdc).balance(&recipient), 0);
 }
+
+/// Shared TypeScript / Rust vectors (#1100): the 1% entries must match `fee_for`.
+#[test]
+fn sustainability_fee_matches_shared_vectors() {
+    let vectors = include_str!("../../../test/fixtures/treasury-math-vectors.json");
+    let number = |line: &str, key: &str| -> i128 {
+        let rest = &line[line.find(key).unwrap() + key.len() + 2..];
+        let value = &rest[..rest.find([',', '}']).unwrap()];
+        value.trim().trim_matches('"').parse().unwrap()
+    };
+    let mut checked = 0;
+    for line in vectors.lines().filter(|line| line.contains("\"bps\": 100,")) {
+        assert_eq!(crate::sustainability::fee_for(number(line, "\"gross\"")), number(line, "\"fee\""));
+        checked += 1;
+    }
+    assert!(checked > 0);
+}

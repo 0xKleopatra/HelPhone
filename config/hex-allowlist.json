@@ -1,0 +1,212 @@
+{
+  "src/App.css": {
+    "max": 2,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/ClusteredMapLayer.jsx": {
+    "max": 5,
+    "expires": "2027-06-30",
+    "reason": "canvas, map or worker rendering where CSS variables do not resolve"
+  },
+  "src/components/CommunityMap.jsx": {
+    "max": 28,
+    "expires": "2027-06-30",
+    "reason": "canvas, map or worker rendering where CSS variables do not resolve"
+  },
+  "src/components/ErrorBoundary.tsx": {
+    "max": 5,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/HistorySyncBadge.jsx": {
+    "max": 2,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/MaintainerFunding.jsx": {
+    "max": 2,
+    "expires": "2027-06-30",
+    "reason": "rendered in DOM snapshots; migrate with a snapshot update"
+  },
+  "src/components/MapAccessibleAlternative.jsx": {
+    "max": 11,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/NetworkStatusIndicator.jsx": {
+    "max": 3,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/OfflineIndicator.jsx": {
+    "max": 2,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/ProvenanceBadge.jsx": {
+    "max": 5,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/ReplicaStaleBadge.jsx": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/TelemetryLab.jsx": {
+    "max": 27,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/TelemetryLabPanels.jsx": {
+    "max": 13,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/WebGPUMap.jsx": {
+    "max": 20,
+    "expires": "2027-06-30",
+    "reason": "canvas, map or worker rendering where CSS variables do not resolve"
+  },
+  "src/components/field/RadioSheet.jsx": {
+    "max": 9,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/field/SosSheet.jsx": {
+    "max": 8,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/field/StagingSheet.jsx": {
+    "max": 2,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/layout/Footer.css": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/shared/Card.css": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/shared/Card.jsx": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/shared/SectionHeader.css": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/ui/Button.css": {
+    "max": 10,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/components/ui/Input.css": {
+    "max": 2,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/features/help/CreateRequestModal.tsx": {
+    "max": 7,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/features/help/IncidentMapSyncPanel.jsx": {
+    "max": 4,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/features/help/OfflineRoutePanel.jsx": {
+    "max": 6,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/features/help/RequestFormModule.tsx": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/features/help/ResponderTracker.tsx": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/features/help/ResponderTrackerModule.tsx": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/lib/imageProcessor.js": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/lib/imageProcessor.ts": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/lib/offscreenCanvas.ts": {
+    "max": 4,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/lib/watermark.ts": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/main.tsx": {
+    "max": 1,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/pages/Admin.jsx": {
+    "max": 8,
+    "expires": "2027-06-30",
+    "reason": "no token with this exact value yet, or not a style property"
+  },
+  "src/pages/CalibrationDashboard.tsx": {
+    "max": 5,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/pages/Help.jsx": {
+    "max": 140,
+    "expires": "2027-06-30",
+    "reason": "rendered in DOM snapshots; migrate with a snapshot update"
+  },
+  "src/pages/Help.module.css": {
+    "max": 11,
+    "expires": "2027-06-30",
+    "reason": "no token with this exact value yet, or not a style property"
+  },
+  "src/pages/Kiosk.tsx": {
+    "max": 5,
+    "expires": "2027-06-30",
+    "reason": "no token with this exact value yet, or not a style property"
+  },
+  "src/pages/Ranking.module.css": {
+    "max": 4,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/pages/Ranking.tsx": {
+    "max": 2,
+    "expires": "2027-06-30",
+    "reason": "pre-existing, not yet migrated"
+  },
+  "src/pages/VaultDashboard.jsx": {
+    "max": 8,
+    "expires": "2027-06-30",
+    "reason": "no token with this exact value yet, or not a style property"
+  }
+}

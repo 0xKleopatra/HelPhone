@@ -132,3 +132,29 @@ fn zero_recipient_address_fails() {
     // Should fail: assert(recipient_address != 0)
     let _ = main(user_x, user_y, secret_id, box_x_min, box_x_max, box_y_min, box_y_max, campaign_id, recipient_address);
 }
+
+// -- Recipient encoding -------------------------------------------------------
+// Same vectors as test/fixtures/zk-address-vectors.json: the client passes the
+// 32-byte ed25519 key, read big-endian and reduced mod p, as recipient_address.
+
+fn field_from_key(key: [u8; 32]) -> Field {
+    let mut acc: Field = 0;
+    for i in 0..32 {
+        acc = acc * 256 + key[i] as Field;
+    }
+    acc
+}
+
+#[test]
+fn recipient_encoding_matches_client_vectors() {
+    // all-zero key: GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF
+    assert(field_from_key([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) == 0);
+    // low byte one: GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC6PV
+    assert(field_from_key([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]) == 1);
+    // sequential bytes: GAAACAQDAQCQMBYIBEFAWDANBYHRAEISCMKBKFQXDAMRUGY4DUPB7JZX
+    assert(field_from_key([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]) == 1780731860627700044960722568376592200742329637303199754547598369979440671);
+    // above the field prime: GD7777777777777777777777777777777777777777777777777773DB
+    assert(field_from_key([255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]) == 6350874878119819312338956282401532410528162663560392320966563075034087161850);
+    // hashed seed: GA7EM52IAX4AVTR5SLT2JYPLFTYG3JP7U23PRFZDFWXK6JHFLCX2PPYR
+    assert(field_from_key([62, 70, 119, 72, 5, 248, 10, 206, 61, 146, 231, 164, 225, 235, 44, 240, 109, 165, 255, 166, 182, 248, 151, 35, 45, 174, 175, 36, 229, 88, 175, 167]) == 6279656284417755976777180089253590117190518059969876968806566202825546182566);
+}

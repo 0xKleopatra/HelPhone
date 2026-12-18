@@ -1,3 +1,7 @@
+/**
+ * The single source of field and incident statuses. Wire codes live in
+ * statusCodes.js; translated labels under `fieldStatus.*` in the locale files.
+ */
 export const FIELD_STATUS = Object.freeze({
   SOS: "sos",
   PENDING: "pending",
@@ -43,3 +47,21 @@ export function getFieldStatusLabel(status) {
 export function isFieldStatus(status) {
   return Object.values(FIELD_STATUS).includes(status);
 }
+
+/** i18n key in the `common` namespace for a status. */
+export function getFieldStatusKey(status) {
+  return `fieldStatus.${isFieldStatus(status) ? status : FIELD_STATUS.UNKNOWN}`;
+}
+
+/** Statuses that must survive an unreadable update from another version. */
+export const CRITICAL_FIELD_STATUSES = Object.freeze([FIELD_STATUS.SOS]);
+
+/** Server incident lifecycle (`IncidentStatus` in server/lib/domainStore.ts). */
+export const INCIDENT_STATUS = Object.freeze({
+  OPEN: "open",
+  ASSIGNED: "assigned",
+  ACKNOWLEDGED: "acknowledged",
+  RESOLVED: "resolved",
+});
+
+export const INCIDENT_STATUS_VALUES = Object.freeze(Object.values(INCIDENT_STATUS));
