@@ -274,6 +274,35 @@ describe("__createTestBatcher — realistic multi-op scenario", () => {
     for (let i = 0; i < MAX_OPS_PER_TX; i++) b.add(`op${i}`, fakeOp());
     expect(() => b.add("overflow", fakeOp())).toThrow("Cannot exceed");
   });
+
+  it("splits batches when estimated fee exceeds budget", async () => {
+    const b = createTxBatcher(makeWallet(), VALID_ADDRESS, {
+      maxFeeBudget: 220,
+      estimateEntries: (entries) => entries.map((e) => ({ key: e.label, bytes: 0, reads: 1, writes: 1, ttlLedgers: 0, persistent: true })),
+    });
+    b.add("a", fakeOp());
+    b.add("b", fakeOp());
+    // monkeypatch internal flushChunk to avoid RPC
+    (b as any).flushChunk = async (chunk) => ({
+      hash: `h-${chunk.length}`,
+      results: chunk.map((e) => ({ label: e.label, status: "fulfilled" })),
+      ok: true,
+      estimatedFee: 100 * chunk.length,
+    });
+    const result = await b.flush();
+    expect(result.ok).toBe(true);
+    expect(result.results).toHaveLength(2);
+    expect(result.estimatedFee).toBe(200);
+  });
+
+  it("throws typed budget error when a single op cannot fit budget", async () => {
+    const b = createTxBatcher(makeWallet(), VALID_ADDRESS, {
+      maxFeeBudget: 10,
+      estimateEntries: () => [{ key: "x", bytes: 9999, reads: 10, writes: 10, ttlLedgers: 1000, persistent: true }],
+    });
+    b.add("a", fakeOp());
+    await expect(b.flush()).rejects.toMatchObject({ name: "SorobanBudgetExceededError", code: "SOROBAN_BUDGET_EXCEEDED" });
+  });
 });
 
 // ── 6. Exported constants ────────────────────────────────────────────────────

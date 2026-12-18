@@ -22,6 +22,9 @@ import type { MetricFamily } from '../middleware/metrics.ts'
 import { getDomainStore, type DomainStore } from '../lib/domainStore.ts'
 import { getSqlCache, invalidateIncident } from '../lib/sqlCache.ts'
 import { DispatchQueue, toQueuePriority, type QueueMetrics, type ShedEvent } from '../../src/lib/dispatchQueue.ts'
+import { AntiSpoofVerificationEngine } from '../lib/antiSpoofVerification.js'
+import { antiSpoofConfigFromEnv } from '../lib/runtimeConfig.js'
+import { getRedis } from '../lib/redis.js'
 import { buildOpenTodaySlice } from '../lib/openTodaySlice.ts'
 import { haversineKm } from '../lib/geo.ts'
 import { INCIDENT_STATUS, INCIDENT_STATUS_VALUES } from '../../src/lib/field/statusVocabulary.js'
@@ -198,6 +201,7 @@ export interface DispatchRouterOptions {
   walletLimiter?: WalletRequestLimiter
   /** Override the audit hook (tests can inject a spy). */
   onShed?: (event: ShedEvent) => void
+  antiSpoof?: AntiSpoofVerificationEngine
 }
 
 const FORBIDDEN_BODY_KEYS = new Set([
@@ -412,7 +416,53 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
 
   const counters = { rejectedPlaintext: 0, rejectedMalformed: 0, writes: 0, reads: 0, rateLimited: 0, overloaded: 0 }
 
+  const antiSpoofConfig = antiSpoofConfigFromEnv(process.env)
+  const antiSpoof = opts.antiSpoof ?? new AntiSpoofVerificationEngine({
+    epochDurationMs: antiSpoofConfig.epochDurationMs,
+    nullifierTtlMs: antiSpoofConfig.nullifierTtlMs,
+    requireRedis: antiSpoofConfig.enabled && antiSpoofConfig.redisEnabled && Boolean(process.env.REDIS_URL),
+  })
+  if (antiSpoofConfig.enabled && antiSpoofConfig.redisEnabled) {
+    void getRedis().then((redis) => {
+      if (redis) (antiSpoof as any).redis = redis
+      else if ((antiSpoof as any).requireRedis) (antiSpoof as any).redis = null
+    }).catch(() => {})
+  }
+
   const api = Router()
+
+  api.post('/verify', async (req: Request, res: Response) => {
+    const antiSpoofCfg = antiSpoofConfigFromEnv(process.env)
+    if (!antiSpoofCfg.enabled) {
+      return res.json({ ok: true, skipped: true })
+    }
+    const proof = req.body?.proof
+    const incidentId = String(req.body?.incidentId ?? proof?.incidentId ?? '')
+    const responderId = String(req.body?.responderId ?? proof?.credentialHash ?? 'unknown')
+    const gate = await antiSpoof.verifyRequestGate({
+      proofData: proof,
+      expectedIncidentId: incidentId,
+      responderId,
+      lat: req.body?.location?.lat,
+      lon: req.body?.location?.lng,
+      timestampMs: Date.now(),
+    })
+    if (!gate.allow) {
+      return res.status(403).json({ ok: false, ...gate })
+    }
+    return res.json({ ok: true, ...gate })
+  })
+
+  api.post('/audit', (req: Request, res: Response) => {
+    const type = typeof req.body?.type === 'string' ? req.body.type : 'unknown'
+    if (type === 'disclosure_consent') {
+      const step = Number(req.body?.step ?? 0)
+      const scope = typeof req.body?.scope === 'string' ? req.body.scope : 'unknown'
+      antiSpoof.audit({ type: 'disclosure_consent', step, scope })
+      return res.json({ ok: true })
+    }
+    return res.status(400).json({ ok: false, error: 'unsupported_audit_type' })
+  })
 
   // ── Actionable slice for rapid join (<20s, <1MB) ─────────────────────
   // Unresolved incidents from the domain store, bounded by OPEN_TODAY_LIMIT and
@@ -720,6 +770,20 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
       if (!parsed.success) {
         return validationResponse(res, issuesOf(parsed.error))
       }
+      const antiSpoofCfg = antiSpoofConfigFromEnv(process.env)
+      if (antiSpoofCfg.enabled && req.body?.proof) {
+        const gate = await antiSpoof.verifyRequestGate({
+          proofData: req.body.proof,
+          expectedIncidentId: String(req.body?.id ?? req.body?.proof?.incidentId ?? ''),
+          responderId: String(req.body?.requesterId ?? req.body?.proof?.credentialHash ?? 'unknown'),
+          lat: req.body.location?.lat,
+          lon: req.body.location?.lng,
+          timestampMs: Date.now(),
+        })
+        if (!gate.allow) {
+          return res.status(403).json({ success: false, error: 'anti_spoof_rejected', reason: gate.binding?.reason || gate.claim?.reason || gate.trajectory?.reason, disclosure: gate.disclosure })
+        }
+      }
       try {
         const incident = domainStore.createIncident(parsed.data)
         invalidateIncident(incident.id)
@@ -789,10 +853,24 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
     res.set('Cache-Control', 'no-store').json({ incident: bundle.incident })
   })
 
-  api.post('/:id/assign', (req: Request, res: Response) => {
+  api.post('/:id/assign', async (req: Request, res: Response) => {
     const parsed = assignSchema.safeParse(req.body)
     if (!parsed.success) {
       return validationResponse(res, issuesOf(parsed.error))
+    }
+    const antiSpoofCfg = antiSpoofConfigFromEnv(process.env)
+    if (antiSpoofCfg.enabled && req.body?.proof) {
+      const gate = await antiSpoof.verifyRequestGate({
+        proofData: req.body.proof,
+        expectedIncidentId: String(req.params.id),
+        responderId: String(parsed.data.responderId ?? req.body?.proof?.credentialHash ?? 'unknown'),
+        lat: req.body?.location?.lat,
+        lon: req.body?.location?.lng,
+        timestampMs: Date.now(),
+      })
+      if (!gate.allow) {
+        return res.status(403).json({ success: false, error: 'anti_spoof_rejected', reason: gate.binding?.reason || gate.claim?.reason || gate.trajectory?.reason, disclosure: gate.disclosure })
+      }
     }
     try {
       const incident = domainStore.assignResponder(req.params.id, parsed.data.responderId, parsed.data.expectedVersion)
