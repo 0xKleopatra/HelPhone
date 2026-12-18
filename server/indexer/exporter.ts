@@ -14,6 +14,7 @@ import {
 import { createHash } from 'crypto'
 import { join } from 'path'
 import type { ContractStateSnapshot, SorobanStorageEntry } from '../../src/types/index.js'
+import { classifySorobanEntries, type SorobanCostSummary } from '../../src/lib/soroban-state-mgmt.ts'
 
 /** Sidecar written next to each snapshot and checked before a restore. */
 export interface SnapshotManifest {
@@ -21,6 +22,7 @@ export interface SnapshotManifest {
   entryCount: number
   digest: string
   schemaVersion: string
+  costSummary?: SorobanCostSummary
 }
 
 export interface SnapshotVerification {
@@ -112,15 +114,18 @@ export class SorobanStateExporter {
   private contractId: string
   private rpcUrl: string
   private outputDir: string
+  private rentBudgetUnits: number
 
   constructor(
     contractId = process.env.CONTRACT_ID || 'CC325F37QW7N2F5M3QGHL4A4O7J2K9L0M1N2O3P4Q5R6S7T8U9V0',
     rpcUrl = process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org',
-    outputDir = './snapshots'
+    outputDir = './snapshots',
+    rentBudgetUnits = Number(process.env.SOROBAN_RENT_BUDGET_UNITS || 0)
   ) {
     this.contractId = contractId
     this.rpcUrl = rpcUrl
     this.outputDir = outputDir
+    this.rentBudgetUnits = Number.isFinite(rentBudgetUnits) ? rentBudgetUnits : 0
   }
 
   public async fetchLatestLedgerSequence(): Promise<number> {
@@ -196,6 +201,10 @@ export class SorobanStateExporter {
   public async exportState(): Promise<ContractStateSnapshot> {
     const ledgerSequence = await this.fetchLatestLedgerSequence()
     const entries = await this.dumpStorageEntries(ledgerSequence)
+    const costSummary = classifySorobanEntries(entries, {
+      currentLedger: ledgerSequence,
+      rentBudgetUnits: this.rentBudgetUnits > 0 ? this.rentBudgetUnits : undefined,
+    })
 
     const snapshot: ContractStateSnapshot = {
       ledgerSequence,
@@ -207,14 +216,15 @@ export class SorobanStateExporter {
         totalEntries: entries.length,
         networkPassphrase: 'Test SDF Network ; September 2015',
         rpcUrl: this.rpcUrl,
+        costSummary,
       },
-    }
+    } as ContractStateSnapshot
 
-    this.saveSnapshot(snapshot)
+    this.saveSnapshot(snapshot, costSummary)
     return snapshot
   }
 
-  public saveSnapshot(snapshot: ContractStateSnapshot): string {
+  public saveSnapshot(snapshot: ContractStateSnapshot, costSummary?: SorobanCostSummary): string {
     if (!existsSync(this.outputDir)) {
       mkdirSync(this.outputDir, { recursive: true })
     }
@@ -222,11 +232,13 @@ export class SorobanStateExporter {
     const tmpSnapshot = `${filePath}.${process.pid}.tmp`
     const tmpManifest = `${manifestPath(filePath)}.${process.pid}.tmp`
     try {
+      const summary = costSummary ?? (snapshot as any).metadata?.costSummary
       const manifest: SnapshotManifest = {
         ledgerSeq: snapshot.ledgerSequence,
         entryCount: snapshot.entries.length,
         digest: writeDurably(tmpSnapshot, snapshotChunks(snapshot)),
         schemaVersion: snapshot.metadata.exporterVersion,
+        ...(summary ? { costSummary: summary } : {}),
       }
       writeDurably(tmpManifest, [JSON.stringify(manifest)])
       // Snapshot first: if we die between the renames, verification fails closed.

@@ -18,6 +18,7 @@ import {
   makeFootprintArgsKey,
   summarizeFootprint,
 } from '../src/lib/footprint'
+import { classifySorobanEntries } from '../src/lib/soroban-state-mgmt'
 
 const CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 7))
 const randomAddress = () => Keypair.random().publicKey()
@@ -226,5 +227,19 @@ describe('footprint inspection (#517)', () => {
     })
     expect(result.success).toBe(false)
     expect(typeof result.error).toBe('string')
+  })
+
+  it('classifies storage entries for rent priority without PII fields', () => {
+    const summary = classifySorobanEntries(
+      [
+        { key: 'PERSISTENT_ADMIN', val: { admin: 'GABC' }, durability: 'persistent', lastModifiedLedgerSeq: 100 },
+        { key: 'TEMP_CACHE', val: { note: 'x' }, durability: 'temporary', lastModifiedLedgerSeq: 90 },
+      ],
+      { currentLedger: 200, rentBudgetUnits: 5, accessCounts: { PERSISTENT_ADMIN: 3 } }
+    )
+    expect(summary.totalEntries).toBe(2)
+    expect(summary.entries[0].key).toBe('PERSISTENT_ADMIN')
+    expect(summary.entries.find((e) => e.key === 'TEMP_CACHE')?.renewable).toBe(false)
+    expect(JSON.stringify(summary)).not.toContain('GABC')
   })
 })

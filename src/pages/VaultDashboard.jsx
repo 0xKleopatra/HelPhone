@@ -359,6 +359,7 @@ export default function VaultDashboard() {
   const [sustainability, setSustainability] = useState(null);
   const [treasury, setTreasury] = useState([]);
   const [treasuryLoading, setTreasuryLoading] = useState(true);
+  const [stateCostSummary, setStateCostSummary] = useState(null);
   const [zonePrivacy, setZonePrivacy] = useState(null);
 
   // Real-time multi-asset treasury reserves (#541): refresh every 15s.
@@ -375,6 +376,27 @@ export default function VaultDashboard() {
     }
     refresh();
     const timer = setInterval(refresh, 15_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function refreshCost() {
+      try {
+        const res = await fetch('/api/state/snapshots/latest');
+        if (!res.ok) return;
+        const data = await res.json();
+        const summary = data?.snapshot?.metadata?.costSummary || null;
+        if (!cancelled && summary) setStateCostSummary(summary);
+      } catch {
+        // static/local mode may not expose snapshot endpoint
+      }
+    }
+    refreshCost();
+    const timer = setInterval(refreshCost, 15_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -881,7 +903,7 @@ export default function VaultDashboard() {
             </p>
           </div>
         )}
-        <TreasuryPanel rows={treasury} loading={treasuryLoading} />
+        <TreasuryPanel rows={treasury} loading={treasuryLoading} stateCostSummary={stateCostSummary} />
         <OracleQuoteForm getQuote={getOracleQuote} />
       </div>
     </div>
