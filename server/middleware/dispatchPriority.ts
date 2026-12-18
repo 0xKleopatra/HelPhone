@@ -10,6 +10,7 @@
 
 import type { Request, Response, NextFunction } from 'express'
 import { toAdr020Tier, toQueuePriority, type Adr020Tier, type DispatchPriority } from '../../src/lib/dispatchQueue.ts'
+import { DISPATCH_MESSAGE_TYPES, priorityForEnvelope, type DispatchMessageType } from '../../src/types/dispatch.ts'
 
 export interface PriorityContext {
   requestId: string
@@ -20,13 +21,7 @@ export interface PriorityContext {
   messageType: string
 }
 
-/** Message types handled by server/routes/dispatch.ts (ADR-020 Option B). */
-export const DISPATCH_MESSAGE_TYPES = ['RqCreated', 'LocUpd', 'OfferMade', 'OfferAccepted', 'StatusChange'] as const
-export type DispatchMessageType = (typeof DISPATCH_MESSAGE_TYPES)[number]
-
-/** RqCreated incident types treated as life-critical (P0) / urgent (P1). */
-const CRITICAL_INCIDENT_TYPES = new Set(['medical', 'danger', 'critical'])
-const URGENT_INCIDENT_TYPES = new Set(['lost', 'fallen', 'urgent', 'high'])
+export { DISPATCH_MESSAGE_TYPES, type DispatchMessageType }
 
 function normalized(value: unknown): string {
   return typeof value === 'string' ? value.trim().toLowerCase() : ''
@@ -41,15 +36,13 @@ export function priorityForMessage(messageType?: string | null, incidentType?: s
   const message = normalized(messageType)
   const incident = normalized(incidentType)
 
-  if (message === 'locupd') return 'low'
-  if (message === 'offeraccepted') return 'high'
-  if (message === 'offermade' || message === 'statuschange') return 'normal'
+  // A severity with no message type is treated as a new request.
+  const type =
+    DISPATCH_MESSAGE_TYPES.find((candidate) => candidate.toLowerCase() === message) ??
+    (!message && incident ? 'RqCreated' : undefined)
 
-  if (message === 'rqcreated' || (!message && incident)) {
-    if (CRITICAL_INCIDENT_TYPES.has(incident)) return 'critical'
-    if (URGENT_INCIDENT_TYPES.has(incident)) return 'high'
-    return 'normal'
-  }
+  if (type === 'RqCreated') return priorityForEnvelope({ type, severity: incident })
+  if (type) return priorityForEnvelope({ type })
 
   // Declared REST severity (createIncidentSchema.priority) is also a message
   // attribute, not an identity attribute.
