@@ -12,7 +12,7 @@ import {
   setMockAsOfLsn,
   classifyReplicaLag,
   getPool,
-} from '../server/db/connection.js';
+} from '../server/db/connection.ts';
 
 function seed(count) {
   // Insert in reverse so the test fails if reads depend on insertion order.
