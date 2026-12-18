@@ -30,7 +30,7 @@ import { syncRouter } from './routes/sync.js'
 import historyRouter from './routes/history.js'
 import { createDocsRouter } from './routes/docs.js'
 import { apiVersionMiddleware } from './middleware/apiVersion.ts'
-import { eventsRouter } from './routes/events.js'
+import { eventsRouter } from './routes/events.ts'
 import { attachTelemetryWebSocket } from './telemetry.js'
 
 /* Cross-Origin-Opener-Policy: same-origin */
