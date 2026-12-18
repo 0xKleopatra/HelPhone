@@ -60,6 +60,7 @@ had. Callers move to the kept API, and the other twin is deleted.
 | `src/lib/zk` | `zk.ts` | `zk.js` | Superset: browser-proving feasibility limits, plus the integrity-checked sharded circuit loading that `npm run zk:shard` (pre-dev / pre-build) produces. `zk.js` loaded the raw circuit JSON. |
 | `server/base64Utils` | `base64Utils.js` | `base64Utils.ts` | Node runs it directly (`server/index.js`, and `../base64Utils.js` from `routes/zk.ts`). The `.ts` robustness fixes (non-`Error` throws, empty-capture and missing-part guards) were merged into the `.js`. |
 | `server/routes/health` | `health.js` | `health.ts` | `server/index.js` is its only caller and uses the `{ readiness }` option form; the `.ts` (positional) was unused. |
+| `server/index` (#1076) | `index.ts` | `index.js` | `npm run server` (Render) starts `index.ts`, but neither twin could boot on plain Node: `index.ts` called ten helpers it never imported (`keepAliveMiddleware`, `generalLimiter`, `runMigrationsAtStartup`, the whitelist factories…) and imported `.js` paths that exist only as `.ts`, and `index.js` referenced an undefined `eventsRouter` and `frameStream`. The features of both moved into `server/bootstrap/*.ts`; `index.ts` is now the composition root. Tests import `createRateLimiter`/`errorHandler` from `server/bootstrap/middleware.ts`. |
 
 **Guard against regressions:** `eslint.config.js` has a `no-restricted-imports`
 rule that names each removed twin. An import of one by explicit extension
@@ -70,6 +71,6 @@ fails lint, with a message pointing to the canonical module.
 - The kiosk page loads, and gets the geofencing, focus-trap, escape and idle
   hooks it was written for.
 - Type-checking now covers the modules that run for every pair above.
-- Other twins in the tree (for example `server/index`, `server/db/*` and
+- Other twins in the tree (for example `server/db/*` and
   `src/lib/imageProcessor`) were not part of #901. They should follow the same
   rule in later batches: add each to this ADR and to the lint rule.

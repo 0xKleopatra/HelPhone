@@ -9,7 +9,7 @@ import {
 } from "vitest";
 import express from "express";
 import request from "supertest";
-import { createRateLimiter, errorHandler } from "../server/index.js";
+import { createRateLimiter, errorHandler } from "../server/bootstrap/middleware.ts";
 import { server as mswServer } from "../src/mocks/server.js";
 
 // The global setup (test/setup.js) starts MSW, whose default handlers mock

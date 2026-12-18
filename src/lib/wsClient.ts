@@ -76,7 +76,10 @@ export class WsClient {
   /** Writes attempted while degraded, de-duplicated and flushed exactly once on recovery. */
   private deferredSends: Array<{ key: string; data: string }> = [];
 
-  constructor(private options: WsClientOptions) {
+  private options: WsClientOptions;
+
+  constructor(options: WsClientOptions) {
+    this.options = options;
     this.url = options.url;
     this.maxRetries = options.maxRetries ?? Infinity;
     this.baseDelayMs = options.baseDelayMs ?? 1000;
@@ -415,8 +418,11 @@ export class PeerDialingClient extends WsClient {
   private readonly replayCache = new ReplayCache();
   private peerAuthenticated = false;
 
-  constructor(private peerOptions: PeerDialingOptions) {
+  private peerOptions: PeerDialingOptions;
+
+  constructor(peerOptions: PeerDialingOptions) {
     super(peerOptions);
+    this.peerOptions = peerOptions;
     this.localInstanceId = peerOptions.localInstanceId;
     this.peerInstanceId = peerOptions.peerInstanceId;
   }

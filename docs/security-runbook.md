@@ -169,7 +169,7 @@ dev/test only).
 
 - Code: `server/middleware/whitelist.ts` (matching + admin API),
   `server/lib/redis.ts` (optional client), limiter hook in
-  `server/middleware/rateLimiter.ts` and `createRateLimiter` in `server/index.js`.
+  `server/middleware/rateLimiter.ts` and `createRateLimiter` in `server/bootstrap/middleware.ts`.
 - Match rules: request IP inside a whitelisted IPv4/IPv6 CIDR, **or** an
   `X-API-Key` header whose SHA-256 is registered. Match sets
   `req.bypassRateLimit`; nothing else is relaxed (CORS, auth and body limits

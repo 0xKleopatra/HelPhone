@@ -10,7 +10,7 @@ Node's default `keepAliveTimeout` is 5 seconds. The load balancers in front of t
 | `headersTimeout` | 66,000 ms | Must exceed `keepAliveTimeout`, or Node can reset a reused socket while it waits for the next request line |
 | `maxRequestsPerSocket` | 0 (unlimited) | Optional cap; set to recycle long-lived sockets |
 
-`applyKeepAliveTuning(server)` applies these to the `http.Server` in `server/index.js` (the Render runtime) and `server/index.ts`. `keepAliveMiddleware()` advertises `Connection: keep-alive` and `Keep-Alive: timeout=65` on HTTP/1.x responses. It emits nothing on HTTP/2, where connection-specific headers are forbidden.
+`applyKeepAliveTuning(server)` applies these to the `http.Server` created in `server/index.ts` (the Render runtime, `npm run server`). `keepAliveMiddleware()` advertises `Connection: keep-alive` and `Keep-Alive: timeout=65` on HTTP/1.x responses. It emits nothing on HTTP/2, where connection-specific headers are forbidden.
 
 ### Configuration
 

@@ -1,5 +1,5 @@
 // Canonical module (#901): the server runs this file directly (`node
-// server/index.js`, and `../base64Utils.js` from routes/zk.ts), so the `.js`
+// server/bootstrap/prover.ts`, and `../base64Utils.js` from routes/zk.ts), so the `.js`
 // is kept; the unused `base64Utils.ts` twin was removed after its fixes were
 // merged here.
 export function calculateRemainderWithBackoff(valueLength) {

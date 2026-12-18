@@ -1,13 +1,13 @@
 // k6 load test for the ZK prover server's /zk/prove endpoint.
 //
 // The prover spawns heavy CPU work per request (Noir witness execution +
-// Barretenberg proof generation via UltraHonkBackend — see server/index.js's
+// Barretenberg proof generation via UltraHonkBackend — see server/bootstrap/prover.ts's
 // `ensureProver`/`app.post('/zk/prove', ...)`), so it's the endpoint most at
 // risk under concurrent load, unlike the lightweight JSON routes (/api/ranking,
 // /api/preferences, /api/feedback).
 //
 // Note: the issue that requested this script referenced a `/prove` endpoint;
-// the actual route (confirmed in server/index.js) is `/zk/prove`, used here.
+// the actual route (confirmed in server/bootstrap/routes.ts) is `/zk/prove`, used here.
 //
 // Run with: k6 run server/tests/load.js
 // Override target: BASE_URL=http://localhost:3001 k6 run server/tests/load.js

@@ -80,7 +80,10 @@ export class OverloadFallback {
   private timer: ReturnType<typeof setTimeout> | null = null
   private state: OverloadState
 
-  constructor(private options: OverloadFallbackOptions = {}) {
+  private options: OverloadFallbackOptions
+
+  constructor(options: OverloadFallbackOptions = {}) {
+    this.options = options
     this.pollUrl = options.pollUrl ?? '/api/dispatch/open-today'
     this.pollIntervalMs = Math.max(250, options.pollIntervalMs ?? 5_000)
     this.fetchImpl =

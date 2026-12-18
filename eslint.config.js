@@ -135,6 +135,7 @@ export default [
             { regex: '(^|/)lib/zk\\.jsx?$', message: 'Removed twin (ADR-027): import lib/zk (zk.ts).' },
             { regex: '(^|/)base64Utils\\.tsx?$', message: 'Removed twin (ADR-027): import ./base64Utils.js.' },
             { regex: '(^|/)routes/health\\.tsx?$', message: 'Removed twin (ADR-027): import ./routes/health.js.' },
+            { regex: '(^|/)server/index\\.js$', message: 'Removed twin (ADR-027, #1076): server/index.ts is the composition root; import from server/bootstrap/*.' },
           ],
         },
       ],

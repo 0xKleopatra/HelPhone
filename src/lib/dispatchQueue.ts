@@ -15,7 +15,18 @@
  *  - Round-robin fairness with configurable weight ratios.
  */
 
-export type DispatchPriority = 'critical' | 'high' | 'normal' | 'low'
+import {
+  DEFAULT_DISPATCH_BOUNDS,
+  DEFAULT_MEMORY_BUDGET_ITEMS,
+  type DispatchPriority,
+  type DispatchQueueBounds,
+} from '../schemas/dispatch.ts'
+
+// #1077: the bound defaults and their types live in src/schemas/dispatch.ts,
+// shared with server/lib/dispatchConfig.ts. Re-exported for existing callers.
+export { DEFAULT_DISPATCH_BOUNDS, DEFAULT_MEMORY_BUDGET_ITEMS }
+export type { DispatchPriority, DispatchQueueBounds }
+
 export type Adr020Tier = 'P0' | 'P1' | 'P2' | 'P3'
 export type ShedReason = 'queue_bound' | 'coalesced' | 'memory_budget' | 'overloaded'
 
@@ -50,9 +61,6 @@ export interface QueueMetrics {
   bounds: Record<DispatchPriority, number>
   memoryBudget: number
 }
-
-/** No identity fields are accepted here. Keys are the four message-type tiers. */
-export type DispatchQueueBounds = Record<DispatchPriority, number>
 
 export interface DispatchQueueOptions {
   bounds?: Partial<DispatchQueueBounds>
@@ -94,17 +102,6 @@ const AGING_FACTOR = 0.95
 const MAX_WAIT_TIME = 30_000
 const STALE_UPDATE_THRESHOLD = 5_000
 const TIERS: DispatchPriority[] = ['critical', 'high', 'normal', 'low']
-
-/** ADR-020 §Option B. P0 is unbounded; the other bounds are configurable. */
-export const DEFAULT_DISPATCH_BOUNDS: DispatchQueueBounds = {
-  critical: Number.POSITIVE_INFINITY,
-  high: 10_000,
-  normal: 5_000,
-  low: 1_000,
-}
-
-/** 10k + 5k + 1k bounded entries plus headroom for the unbounded P0 tier. */
-export const DEFAULT_MEMORY_BUDGET_ITEMS = 17_000
 
 export function toQueuePriority(input?: string | null): DispatchPriority {
   const normalized = input?.toString().trim().toLowerCase()

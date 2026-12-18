@@ -62,7 +62,7 @@ export function renderPrometheus(families: MetricFamily[]): string {
 }
 
 // ── HTTP request counters ─────────────────────────────────────────────────────
-// Scoped per process; under the cluster in server/index.js each worker reports
+// Scoped per process; under the cluster (server/bootstrap/cluster.ts) each worker reports
 // its own counts, which Prometheus sums across scrape targets.
 
 const requestCounts = new Map<string, number>()

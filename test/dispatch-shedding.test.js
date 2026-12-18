@@ -14,6 +14,12 @@ import { detectPriority, priorityForMessage, tierForMessage } from '../server/mi
 import { loadDispatchConfig, DEFAULT_DISPATCH_CONFIG } from '../server/lib/dispatchConfig.js'
 import { createDispatchRouters, createMemoryDispatchStore } from '../server/routes/dispatch.js'
 import { latestDispatchShed, clearDispatchShed } from '../server/indexer/auditStreamer.js'
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as dispatchSchema from '../src/schemas/dispatch.ts'
+import { DispatchConfigError } from '../server/lib/dispatchConfig.js'
+import { dispatchDiagnostics } from '../server/bootstrap/routes.ts'
 
 const now = () => Date.now()
 
@@ -227,5 +233,97 @@ describe('shared status vocabulary (#1097)', () => {
 
   it('matches the server incident lifecycle', () => {
     expect([...INCIDENT_STATUS_VALUES]).toEqual(['open', 'assigned', 'acknowledged', 'resolved'])
+  })
+})
+
+describe('#1077 — one typed source of truth for the dispatch bounds', () => {
+  const writeConfig = (document) => {
+    const dir = mkdtempSync(join(tmpdir(), 'hp-dispatch-'))
+    const path = join(dir, 'config.json')
+    writeFileSync(path, typeof document === 'string' ? document : JSON.stringify(document))
+    return path
+  }
+
+  it('defines each default bound exactly once, in src/schemas/dispatch.ts', () => {
+    // The queue and the server re-export the schema's object; nobody redefines it.
+    expect(DEFAULT_DISPATCH_BOUNDS).toBe(dispatchSchema.DEFAULT_DISPATCH_BOUNDS)
+    expect(DEFAULT_DISPATCH_CONFIG.bounds).toEqual(dispatchSchema.DEFAULT_DISPATCH_BOUNDS)
+
+    const walk = (dir) =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory() ? (entry.name === 'node_modules' ? [] : walk(join(dir, entry.name))) : [join(dir, entry.name)],
+      )
+    const definitions = ['src', 'server']
+      .flatMap((dir) => walk(join(process.cwd(), dir)))
+      .filter((file) => /\.(t|j)sx?$/.test(file))
+      .filter((file) => /(const|let|var)\s+(DEFAULT_DISPATCH_BOUNDS|DEFAULT_MEMORY_BUDGET_ITEMS)\b/.test(readFileSync(file, 'utf8')))
+      .map((file) => file.slice(process.cwd().length + 1))
+    expect(definitions).toEqual(['src/schemas/dispatch.ts'])
+  })
+
+  it('accepts the checked-in public/config.json', () => {
+    const document = JSON.parse(readFileSync('public/config.json', 'utf8'))
+    const resolved = dispatchSchema.resolveDispatchQueueConfigFromDocument(document)
+    expect(resolved.bounds).toEqual(dispatchSchema.DEFAULT_DISPATCH_BOUNDS)
+    expect(resolved.memoryBudgetItems).toBe(dispatchSchema.DEFAULT_MEMORY_BUDGET_ITEMS)
+  })
+
+  it.each([
+    ['a negative bound', { bounds: { high: -1 } }, 'dispatch.bounds.high'],
+    ['a fractional bound', { bounds: { normal: 2.5 } }, 'dispatch.bounds.normal'],
+    ['a string bound', { bounds: { low: '1000' } }, 'dispatch.bounds.low'],
+    ['a bounded P0', { bounds: { critical: 50 } }, 'dispatch.bounds.critical'],
+    ['an unknown tier key', { bounds: { hgih: 10 } }, 'dispatch.bounds'],
+    ['a zero memory budget', { memoryBudgetItems: 0 }, 'dispatch.memoryBudgetItems'],
+    ['a non-object block', 'nope', 'dispatch'],
+  ])('fails boot with a typed DispatchConfigError for %s', (_label, dispatch, path) => {
+    const configPath = writeConfig({ dispatch })
+    let caught
+    try {
+      loadDispatchConfig(configPath)
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(DispatchConfigError)
+    expect(caught).toBeInstanceOf(dispatchSchema.DispatchConfigError)
+    expect(caught.code).toBe('DISPATCH_CONFIG_INVALID')
+    expect(caught.issues.map((issue) => issue.path)).toContain(path)
+  })
+
+  it('fails on malformed JSON instead of silently using defaults', () => {
+    expect(() => loadDispatchConfig(writeConfig('{ "dispatch": '))).toThrow(DispatchConfigError)
+  })
+
+  it('applies ADR-020 defaults when the file or a key is absent', () => {
+    expect(loadDispatchConfig(join(tmpdir(), 'hp-missing', 'config.json')).bounds).toEqual(DEFAULT_DISPATCH_BOUNDS)
+    const partial = loadDispatchConfig(writeConfig({ dispatch: { bounds: { high: 42 } } }))
+    expect(partial.bounds).toEqual({ ...DEFAULT_DISPATCH_BOUNDS, high: 42 })
+  })
+
+  it('rejects an invalid DISPATCH_MEMORY_BUDGET override', () => {
+    vi.stubEnv('DISPATCH_MEMORY_BUDGET', 'lots')
+    try {
+      expect(() => loadDispatchConfig()).toThrow(DispatchConfigError)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('reports identical bounds from the client and the server', async () => {
+    // Client: resolve /config.json the way a browser would, through the shared schema.
+    const document = JSON.parse(readFileSync('public/config.json', 'utf8'))
+    const clientConfig = dispatchSchema.resolveDispatchQueueConfigFromDocument(document, '/config.json')
+    const clientQueue = new DispatchQueue(clientConfig)
+
+    // Server: the router factory loads public/config.json itself.
+    const server = createDispatchRouters({ store: createMemoryDispatchStore() })
+    expect(server.queue.getMetrics().bounds).toEqual(clientQueue.getMetrics().bounds)
+    expect(server.queue.getMetrics().memoryBudget).toBe(clientQueue.getMetrics().memoryBudget)
+
+    // The health surface reports them in the config.json shape (P0 as 0 = unbounded).
+    const diagnostics = dispatchDiagnostics(server)
+    expect(diagnostics.bounds).toEqual(dispatchSchema.toDispatchBoundsConfig(clientQueue.getBounds()))
+    expect(diagnostics.bounds).toEqual(document.dispatch.bounds)
+    expect(diagnostics.memoryBudgetItems).toBe(document.dispatch.memoryBudgetItems)
   })
 })
