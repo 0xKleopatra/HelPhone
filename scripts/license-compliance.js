@@ -32,7 +32,8 @@ const REPO_ROOT = path.resolve(
 );
 
 // Cargo workspaces to scan, relative to the repo root.
-const CARGO_WORKSPACES = ["Cargo.toml", "contract/Cargo.toml"];
+// ADR-029: contract/Cargo.toml is the retired legacy workspace; removed from scan.
+const CARGO_WORKSPACES = ["Cargo.toml"];
 
 export const APPROVED = new Set([
   "MIT",

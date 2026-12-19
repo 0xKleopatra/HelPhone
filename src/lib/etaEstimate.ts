@@ -10,6 +10,7 @@
  */
 
 import { FITTED_ETA_CONSTANTS } from './etaConstants.ts'
+import { isPredictiveEtaV2Enabled } from './featureFlags.ts'
 
 export type EtaSource = 'traffic' | 'fallback'
 
@@ -192,12 +193,24 @@ function estimateFromChainEta(input: EtaInput, constants = FITTED_ETA_CONSTANTS)
 
 /**
  * Unified estimator. Distance/source inputs keep the canonical upstream
- * behaviour (and its label); chain-ETA inputs use the fitted ADR-022 range.
+ * behaviour (and its label); chain-ETA inputs use the fitted ADR-022 range
+ * when the `predictiveEtaV2` feature flag is enabled (issue #1062).
+ * When the flag is off the chain-ETA path falls through to the base estimator,
+ * keeping output byte-identical to the pre-flag build.
  */
 export function estimateEta(input: EtaInput, constants = FITTED_ETA_CONSTANTS): EtaEstimate {
   if (input.source === 'traffic' || input.source === 'fallback') return withAliases(estimateEtaBase(input))
-  if (input.etaSeconds != null || input.distanceKm != null || input.degraded !== undefined || input.runs !== undefined) {
+  if (isPredictiveEtaV2Enabled() && (input.etaSeconds != null || input.distanceKm != null || input.degraded !== undefined || input.runs !== undefined)) {
     return estimateFromChainEta(input, constants)
+  }
+  if (!isPredictiveEtaV2Enabled() && (input.etaSeconds != null || input.distanceKm != null)) {
+    // Flag off: fall back to base estimator with distance for byte-identical output.
+    return withAliases(estimateEtaBase({
+      distanceKm: input.distanceKm ?? (input.etaSeconds ? (input.etaSeconds / 3600) * 28 : 0),
+      source: input.trafficAware === false || input.mapboxFailed ? 'fallback' : 'traffic',
+      consecutiveRuns: input.runs ?? input.consecutiveRuns,
+      closurePenalty: input.closurePenalty,
+    }))
   }
   // No usable data: degraded, unavailable range.
   return estimateFromChainEta({ ...input, etaSeconds: null, distanceKm: null }, constants)
