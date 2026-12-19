@@ -28,6 +28,31 @@
 
 import js from '@eslint/js'
 import babelParser from '@babel/eslint-parser'
+import { createRequire } from 'node:module'
+
+// ── Raw hex colours (#1094) ─────────────────────────────────────────────────
+// New files must use var(--hp-*) or src/theme/tokens.ts. Files listed in
+// config/hex-allowlist.json are exempt here; their counts are ratcheted by
+// scripts/check-hex-colors.mjs.
+const hexAllowlist = Object.keys(createRequire(import.meta.url)('./config/hex-allowlist.json'))
+
+const HEX_COLOUR = /(?<![\w&])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-zA-Z_-])/
+const noRawHex = {
+  meta: {
+    type: 'problem',
+    messages: { hex: 'Raw hex colour: use var(--hp-*) or src/theme/tokens.ts (see docs/onboarding-ladder.md).' },
+    schema: [],
+  },
+  create(context) {
+    const check = (node, text) => {
+      if (HEX_COLOUR.test(text)) context.report({ node, messageId: 'hex' })
+    }
+    return {
+      Literal: (node) => typeof node.value === 'string' && check(node, node.value),
+      TemplateElement: (node) => check(node, node.value.raw),
+    }
+  },
+}
 
 export default [
   {
@@ -172,5 +197,11 @@ export default [
         },
       ],
     },
+  },
+  {
+    files: ['src/**/*.{js,jsx,ts,tsx}'],
+    ignores: ['src/theme/tokens.ts', 'src/styles/themeEngine.ts', ...hexAllowlist],
+    plugins: { helphone: { rules: { 'no-raw-hex': noRawHex } } },
+    rules: { 'helphone/no-raw-hex': 'error' },
   },
 ]

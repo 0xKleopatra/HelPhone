@@ -73,3 +73,49 @@ fn rejects_bad_inputs() {
     );
     assert_eq!(vault.disburse(), 0); // empty pool, empty registry
 }
+
+// ── Shared TypeScript / Rust arithmetic vectors (#1100) ─────────────────────
+// One vector per line in the fixture; src/lib/treasuryMath.ts reads the same file.
+
+const VECTORS: &str = include_str!("../../../test/fixtures/treasury-math-vectors.json");
+
+/// The integers of `key`'s value: one for a scalar, several for an array.
+fn numbers<'a>(line: &'a str, key: &str) -> impl Iterator<Item = i128> + 'a {
+    let rest = &line[line.find(key).unwrap() + key.len() + 2..];
+    let end = if rest.trim_start().starts_with('[') { rest.find(']') } else { rest.find([',', '}']) };
+    rest[..end.unwrap()]
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|digits| !digits.is_empty())
+        .map(|digits| digits.parse().unwrap())
+}
+
+#[test]
+fn fee_and_split_match_shared_vectors() {
+    let (mut fees, mut splits) = (0, 0);
+    for line in VECTORS.lines() {
+        let env = Env::default();
+        if line.contains("\"gross\"") {
+            let gross = numbers(line, "\"gross\"").next().unwrap();
+            let (vault, token, payer) = setup(&env, numbers(line, "\"bps\"").next().unwrap() as u32);
+            StellarAssetClient::new(&env, &token.address).mint(&payer, &gross);
+            assert_eq!(vault.collect_fee(&payer, &gross), numbers(line, "\"fee\"").next().unwrap());
+            fees += 1;
+        } else if line.contains("\"pool\"") {
+            let (vault, token, payer) = setup(&env, 10_000); // fee == gross
+            let mut maintainers = soroban_sdk::Vec::new(&env);
+            for (n, weight) in numbers(line, "\"weights\"").enumerate() {
+                let maintainer = Address::generate(&env);
+                vault.register_maintainer(&hash(&env, n as u8), &maintainer, &(weight as u32));
+                maintainers.push_back(maintainer);
+            }
+            vault.collect_fee(&payer, &numbers(line, "\"pool\"").next().unwrap());
+            vault.disburse();
+            for (maintainer, share) in maintainers.iter().zip(numbers(line, "\"shares\"")) {
+                assert_eq!(token.balance(&maintainer), share);
+            }
+            assert_eq!(vault.stats().pool, numbers(line, "\"dust\"").next().unwrap());
+            splits += 1;
+        }
+    }
+    assert!(fees > 0 && splits > 0);
+}

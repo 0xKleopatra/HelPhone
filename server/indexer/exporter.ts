@@ -1,6 +1,112 @@
-import { fsyncSync, writeFileSync, readFileSync, existsSync, readdirSync, mkdirSync } from 'fs'
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from 'fs'
+import { createHash } from 'crypto'
 import { join } from 'path'
 import type { ContractStateSnapshot, SorobanStorageEntry } from '../../src/types/index.js'
+
+/** Sidecar written next to each snapshot and checked before a restore. */
+export interface SnapshotManifest {
+  ledgerSeq: number
+  entryCount: number
+  digest: string
+  schemaVersion: string
+}
+
+export interface SnapshotVerification {
+  valid: boolean
+  file: string | null
+  reason?: 'no_snapshot' | 'missing_manifest' | 'invalid_manifest' | 'digest_mismatch'
+}
+
+// Deliberately not `.json`, so loadLatestSnapshot never mistakes it for a snapshot.
+const manifestPath = (snapshotPath: string) => snapshotPath.replace(/\.json$/, '.manifest')
+
+/** Write chunks to `path`, fsync it and return the SHA-256 of the bytes written. */
+function writeDurably(path: string, chunks: Iterable<string>): string {
+  const hash = createHash('sha256')
+  const fd = openSync(path, 'w')
+  try {
+    for (const chunk of chunks) {
+      const bytes = Buffer.from(chunk, 'utf-8')
+      let offset = 0
+      while (offset < bytes.length) offset += writeSync(fd, bytes, offset)
+      hash.update(bytes)
+    }
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  return hash.digest('hex')
+}
+
+/** Serialise one entry at a time so the whole document is never one string. */
+function* snapshotChunks(snapshot: ContractStateSnapshot): Generator<string> {
+  const { entries, ...header } = snapshot
+  yield `${JSON.stringify(header).slice(0, -1)},"entries":[`
+  for (let i = 0; i < entries.length; i += 1) {
+    yield `${i === 0 ? '' : ','}\n${JSON.stringify(entries[i])}`
+  }
+  yield '\n]}\n'
+}
+
+function digestFile(path: string): string {
+  const hash = createHash('sha256')
+  const buffer = Buffer.alloc(64 * 1024)
+  const fd = openSync(path, 'r')
+  try {
+    let read = 0
+    while ((read = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, read))
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return hash.digest('hex')
+}
+
+function latestSnapshotName(outputDir: string): string | null {
+  if (!existsSync(outputDir)) return null
+  const files = readdirSync(outputDir)
+    .filter((f) => f.startsWith('snapshot-') && f.endsWith('.json'))
+    .sort()
+  return files.length === 0 ? null : files[files.length - 1]
+}
+
+/**
+ * Check a snapshot against its manifest before restoring from it. Without
+ * `file`, the newest snapshot in `outputDir` is checked.
+ */
+export function verifySnapshot(outputDir = './snapshots', file?: string): SnapshotVerification {
+  const name = file ?? latestSnapshotName(outputDir)
+  if (!name || !existsSync(join(outputDir, name))) {
+    return { valid: false, file: name, reason: 'no_snapshot' }
+  }
+  const snapshotPath = join(outputDir, name)
+  if (!existsSync(manifestPath(snapshotPath))) {
+    return { valid: false, file: name, reason: 'missing_manifest' }
+  }
+  let manifest: SnapshotManifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath(snapshotPath), 'utf-8'))
+  } catch {
+    return { valid: false, file: name, reason: 'invalid_manifest' }
+  }
+  if (digestFile(snapshotPath) !== manifest?.digest) {
+    return { valid: false, file: name, reason: 'digest_mismatch' }
+  }
+  return { valid: true, file: name }
+}
 
 export class SorobanStateExporter {
   private contractId: string
@@ -113,7 +219,23 @@ export class SorobanStateExporter {
       mkdirSync(this.outputDir, { recursive: true })
     }
     const filePath = join(this.outputDir, `snapshot-${snapshot.ledgerSequence}.json`)
-    writeFileSync(filePath, JSON.stringify(snapshot, null, 2), 'utf-8')
+    const tmpSnapshot = `${filePath}.${process.pid}.tmp`
+    const tmpManifest = `${manifestPath(filePath)}.${process.pid}.tmp`
+    try {
+      const manifest: SnapshotManifest = {
+        ledgerSeq: snapshot.ledgerSequence,
+        entryCount: snapshot.entries.length,
+        digest: writeDurably(tmpSnapshot, snapshotChunks(snapshot)),
+        schemaVersion: snapshot.metadata.exporterVersion,
+      }
+      writeDurably(tmpManifest, [JSON.stringify(manifest)])
+      // Snapshot first: if we die between the renames, verification fails closed.
+      renameSync(tmpSnapshot, filePath)
+      renameSync(tmpManifest, manifestPath(filePath))
+    } finally {
+      rmSync(tmpSnapshot, { force: true })
+      rmSync(tmpManifest, { force: true })
+    }
     return filePath
   }
 
@@ -136,13 +258,9 @@ export async function exportContractState(
 }
 
 export function loadLatestSnapshot(outputDir = './snapshots'): ContractStateSnapshot | null {
-  if (!existsSync(outputDir)) return null
-  const files = readdirSync(outputDir)
-    .filter((f) => f.startsWith('snapshot-') && f.endsWith('.json'))
-    .sort()
-
-  if (files.length === 0) return null
-  const latestFile = join(outputDir, files[files.length - 1])
+  const latest = latestSnapshotName(outputDir)
+  if (!latest) return null
+  const latestFile = join(outputDir, latest)
   const content = readFileSync(latestFile, 'utf-8')
   return JSON.parse(content) as ContractStateSnapshot
 }

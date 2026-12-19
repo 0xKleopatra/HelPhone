@@ -307,3 +307,10 @@ node scripts/record-drill-evidence.js --report artifacts/fire-drill-report.json 
 - **Graduation evidence**: `docs/evidence/fire-drills/latest.json` (referenced by `docs/bus-factor-ledger.md` during quarterly refresh).
 - **Failure tracking**: Any failed drill automatically opens a tracked remediation task in `TODO.md` (and a GitHub issue when run in `.github/workflows/fire-drill.yml`).
 
+## Verifying a snapshot before restore
+
+The server exporter writes each snapshot to a temporary file, then renames it into place with a `snapshot-<ledger>.manifest` sidecar holding the ledger sequence, entry count, SHA-256 digest and schema version.
+
+Call `verifySnapshot(dir)` from `server/indexer/exporter.ts` before restoring. Do not restore if `valid` is `false`. An exporter killed part-way can leave `*.tmp` files, which are safe to delete, or a snapshot without a matching manifest, which fails verification.
+
+Snapshots written by `scripts/export-contract-state.sh`, or before this change, have no manifest and report `missing_manifest`.

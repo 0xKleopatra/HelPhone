@@ -8,6 +8,8 @@ import {
   toAdr020Tier,
   toQueuePriority,
 } from '../src/lib/dispatchQueue.js'
+import { applyStatusCode } from '../src/lib/field/statusCodes.js'
+import { FIELD_STATUS, INCIDENT_STATUS_VALUES } from '../src/lib/field/statusVocabulary.js'
 import { detectPriority, priorityForMessage, tierForMessage } from '../server/middleware/dispatchPriority.js'
 import { loadDispatchConfig, DEFAULT_DISPATCH_CONFIG } from '../server/lib/dispatchConfig.js'
 import { createDispatchRouters, createMemoryDispatchStore } from '../server/routes/dispatch.js'
@@ -215,5 +217,15 @@ describe('ADR-020 — four bounded tiers, configurable bounds, P0 never shed', (
     expect(response.body.bounds).toMatchObject({ high: 7, normal: 6, low: 5 })
     expect(response.body.memoryBudget).toBe(50)
     expect(response.body.overloaded).toBe(false)
+  })
+})
+
+describe('shared status vocabulary (#1097)', () => {
+  it('keeps a critical field status through an unreadable code from a newer sender', () => {
+    expect(applyStatusCode(FIELD_STATUS.SOS, 'X9')).toEqual({ status: 'sos', degraded: true })
+  })
+
+  it('matches the server incident lifecycle', () => {
+    expect([...INCIDENT_STATUS_VALUES]).toEqual(['open', 'assigned', 'acknowledged', 'resolved'])
   })
 })
