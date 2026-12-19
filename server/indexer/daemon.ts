@@ -5,7 +5,7 @@
  * and stores them in PostgreSQL for fast querying.
  */
 import * as StellarSdk from '@stellar/stellar-sdk';
-import { observeLink } from '../middleware/metrics.js';
+import { observeLink } from '../middleware/metrics.ts';
 
 export interface IndexerConfig {
   rpcUrl: string;

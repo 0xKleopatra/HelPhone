@@ -1,6 +1,6 @@
 import morgan from 'morgan'
 import type { Request, Response, NextFunction, RequestHandler } from 'express'
-import { getPool } from '../db/connection.js'
+import { getPool } from '../db/connection.ts'
 import { redactUrl } from '../lib/redact.js'
 
 // Never log raw query strings: phone/lat/lng travel in them (#792).

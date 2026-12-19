@@ -7,7 +7,7 @@ import {
   resolveKeepAliveOptions,
   applyKeepAliveTuning,
   keepAliveMiddleware,
-} from '../server/middleware/keepAlive.js';
+} from '../server/middleware/keepAlive.ts';
 
 describe('keep-alive defaults', () => {
   it('uses 65s keep-alive and 66s headers timeouts', () => {
