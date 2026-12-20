@@ -148,6 +148,17 @@
       }
     }
   },
+  "cost_envelopes": {
+    "adr": "ADR-021",
+    "note": "Per-contract footprint-unit budgets. A contract call that exceeds its envelope emits contract_envelope_exceeded telemetry and suspends non-P0 rent renewals.",
+    "maxFootprintGrowthPercent": 10,
+    "contracts": {
+      "aegis_vault": { "maxFootprintUnits": 5000, "tier": "P0" },
+      "helphone_dao": { "maxFootprintUnits": 3000, "tier": "P1" },
+      "emergency_vault": { "maxFootprintUnits": 4000, "tier": "P0" },
+      "maintainer_vault": { "maxFootprintUnits": 2000, "tier": "P2" }
+    }
+  },
   "auditLog": [
     {
       "timestamp": "2026-10-16T00:00:00Z",

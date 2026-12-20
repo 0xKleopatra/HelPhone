@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { estimateEta } from '../../src/lib/etaEstimate'
-import { hasExif, stripExifFromBuffer } from '../../src/lib/imageProcessor.js'
+import { hasExif, stripExifFromBuffer } from '../../src/lib/imageProcessor.ts'
 import { createStagingRegistry, shortCodeFor } from '../../src/lib/nfc/stagingTag.js'
 import { createReassembler, fragmentMessage, MSG } from '../../src/lib/radio/protocol.js'
 

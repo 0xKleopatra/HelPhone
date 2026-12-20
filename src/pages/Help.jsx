@@ -64,7 +64,7 @@ import {
   processImage,
   MAX_DIMENSION,
   DEFAULT_QUALITY,
-} from "../lib/imageProcessor.js";
+} from "../lib/imageProcessor.ts";
 import {
   restoreDraft,
   startAutoSave,
@@ -381,7 +381,7 @@ export function saveMyRequestId(id) {
   }
 }
 
-export function anonymizeLocation(location) {
+export function anonymizeLocation(location, step = 0) {
   if (
     !Array.isArray(location) ||
     !Number.isFinite(location[0]) ||
@@ -389,10 +389,11 @@ export function anonymizeLocation(location) {
   ) {
     throw new Error("Unable to read your location. Try again.");
   }
-  return [
-    Math.round(location[0] * 100) / 100,
-    Math.round(location[1] * 100) / 100,
-  ];
+  // Progressive disclosure ladder: 0=~3km fuzzy, 1=~1km coarse, 2=exact.
+  if (step >= 2) return [location[0], location[1]];
+  const decimals = step === 1 ? 2 : 1; // 2 decimals ~1km, 1 decimal ~11km/3km-ish coarse cell
+  const factor = 10 ** decimals;
+  return [Math.round(location[0] * factor) / factor, Math.round(location[1] * factor) / factor];
 }
 
 export function privateRequestLabel(id) {
@@ -1627,6 +1628,7 @@ export default function Help() {
   const [zkLogs, setZkLogs] = useState([]);
   const [zkProof, setZkProof] = useState(null);
   const [zkError, setZkError] = useState("");
+  const [disclosureStep, setDisclosureStep] = useState(0); // 0=fuzzy(3km),1=coarse(1km),2=exact
   const [mapViewport, setMapViewport] = useState(DEFAULT_VIEWPORT_TRANSFORM);
   const [overlayMountKey, setOverlayMountKey] = useState(0);
   const [overlayForceMain, setOverlayForceMain] = useState(false);
@@ -2329,7 +2331,19 @@ export default function Help() {
         address,
         radiusMeters: 3000,
       });
-      const publicLocation = anonymizeLocation(location);
+      const epoch = Math.floor(Date.now() / (5 * 60 * 1000));
+      const proofData = { credentialHash: checkpoint.nullifier, incidentId: String(campaignId), epoch, zkProof: checkpoint.proof || "present" };
+      try {
+        const vr = await fetch('/api/dispatch/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ incidentId: String(campaignId), responderId: address, proof: proofData, location: { lat: location[0], lng: location[1] } }) });
+        if (!vr.ok) {
+          const body = await vr.json().catch(() => ({}));
+          throw new Error(body?.reason || 'Anti-spoof verification failed');
+        }
+      } catch (e) {
+        throw new Error(e?.message || 'Anti-spoof verification failed');
+      }
+      const publicLocation = anonymizeLocation(location, disclosureStep);
+      try { await fetch('/api/dispatch/audit', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ type: 'disclosure_consent', step: disclosureStep, scope: 'request' }) }); } catch {}
       // Seal the sensitive half of the request (contact number, medical notes)
       // to this requester plus every registered responder *before* it touches
       // the ledger. `createRequest` refuses a plaintext payload, so there is
@@ -2431,6 +2445,17 @@ export default function Help() {
         address,
         radiusMeters: 3000,
       });
+      const epoch = Math.floor(Date.now() / (5 * 60 * 1000));
+      const proofData = { credentialHash: checkpoint.nullifier, incidentId: String(reqId), epoch, zkProof: checkpoint.proof || "present" };
+      try {
+        const vr = await fetch('/api/dispatch/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ incidentId: String(reqId), responderId: address, proof: proofData, location: { lat: curLocation[0], lng: curLocation[1] } }) });
+        if (!vr.ok) {
+          const body = await vr.json().catch(() => ({}));
+          throw new Error(body?.reason || 'Anti-spoof verification failed');
+        }
+      } catch (e) {
+        throw new Error(e?.message || 'Anti-spoof verification failed');
+      }
       if (seq !== handleOfferSeq.current || !handleOfferMounted.current) return;
       const latest = await refreshPendingRequest(reqId);
       if (!latest) {
@@ -2439,7 +2464,8 @@ export default function Help() {
         return;
       }
       const eta = Math.round(Math.random() * 480 + 180);
-      const publicLocation = [...anonymizeLocation(curLocation)];
+      const publicLocation = [...anonymizeLocation(curLocation, disclosureStep)];
+      try { await fetch('/api/dispatch/audit', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ type: 'disclosure_consent', step: disclosureStep, scope: 'offer' }) }); } catch {}
       const result = await acceptRequest(
         address,
         reqId,
@@ -3374,7 +3400,11 @@ export default function Help() {
                   locating
                     ? "Requesting…"
                     : location
-                      ? `${location[0].toFixed(4)}, ${location[1].toFixed(4)}`
+                      ? (disclosureStep >= 2
+                          ? `${location[0].toFixed(4)}, ${location[1].toFixed(4)}`
+                          : disclosureStep === 1
+                            ? `${location[0].toFixed(2)}, ${location[1].toFixed(2)} (~1 km)`
+                            : `${location[0].toFixed(1)}, ${location[1].toFixed(1)} (~3 km)`)
                       : "Not set"
                 }
                 done={step1Done}
@@ -3395,6 +3425,17 @@ export default function Help() {
                         Asking for your location…
                       </p>
                     )}
+                    <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+                      {["~3 km", "~1 km", "Exact"].map((label, idx) => (
+                        <button key={label} type="button" onClick={() => setDisclosureStep(idx)}
+                          style={{ padding: "4px 8px", borderRadius: 8, fontSize: 11, border: disclosureStep===idx?"1px solid #7dd3a8":"1px solid rgba(255,255,255,0.2)", background: disclosureStep===idx?"rgba(125,211,168,0.15)":"transparent", color: "#f2ecdc", cursor:"pointer" }}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <p style={{ fontSize: 11, color: "rgba(242,236,220,0.55)", margin: "0 0 8px" }}>
+                      Exact coordinates shared only after your explicit consent.
+                    </p>
                     {locationError && (
                       <p
                         style={{

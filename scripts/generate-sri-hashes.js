@@ -45,9 +45,34 @@ function walkAssetFiles(dir, baseDir = dir) {
   return results.sort();
 }
 
+function collectManifestFiles(manifest) {
+  const out = [];
+  function walk(v) {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    if (typeof v.file === 'string') out.push(v.file.replace(/^\/+/, ''));
+    if (Array.isArray(v.css)) v.css.forEach((c) => typeof c === 'string' && out.push(c.replace(/^\/+/, '')));
+    Object.values(v).forEach(walk);
+  }
+  walk(manifest);
+  return [...new Set(out)];
+}
+
 export function generateLocalSRIHashes(distDir) {
   const localAssets = {};
-  for (const rel of walkAssetFiles(distDir)) {
+  const manifestPath = path.join(distDir, '.vite', 'manifest.json');
+  let files = [];
+  if (fs.existsSync(manifestPath)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    files = collectManifestFiles(manifest);
+    const missing = files.filter((rel) => !fs.existsSync(path.join(distDir, rel)));
+    if (missing.length > 0) {
+      throw new Error(`SRI generation refused: manifest references missing asset(s): ${missing[0]}`);
+    }
+  } else {
+    files = walkAssetFiles(distDir);
+  }
+  for (const rel of files) {
     const content = fs.readFileSync(path.join(distDir, rel));
     localAssets[rel] = {
       path: rel,

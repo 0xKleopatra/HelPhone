@@ -4,13 +4,19 @@
  * Integrates with syncManager.ts for CRDT message layer broadcasting.
  */
 
-import { Beacon } from './bleRelay'
+import { Beacon, BleRelayGate, decodeBeacon, isBleGossipEnabled } from './bleRelay'
 
 export interface StoredBeacon {
   beacon: Beacon
   expiresAt: number
   hops: number
   receivedAt: number
+}
+
+export interface BleIngressResult {
+  accepted: boolean
+  reason?: string
+  beacon?: Beacon
 }
 
 export class BleStoreForwardManager {
@@ -23,6 +29,57 @@ export class BleStoreForwardManager {
     this.capacity = capacity
     this.ttlMs = ttlMs
     this.maxTtlMarginMs = maxTtlMarginMs
+  }
+
+  ingestVerifiedBeacon(
+    raw: Uint8Array | Beacon,
+    sourceId: string,
+    gate: BleRelayGate,
+    nowMs = Date.now(),
+  ): BleIngressResult {
+    if (!isBleGossipEnabled((import.meta as any)?.env ?? {})) {
+      return { accepted: false, reason: 'ble_disabled' }
+    }
+    const beacon = raw instanceof Uint8Array ? decodeBeacon(raw) : raw
+    const decision = gate.evaluate(beacon, sourceId, nowMs)
+    if (!decision.forward || !beacon) {
+      return { accepted: false, reason: decision.forward ? 'malformed' : decision.reason }
+    }
+    const stored = this.store(beacon, 0)
+    return stored ? { accepted: true, beacon } : { accepted: false, reason: 'duplicate_or_expired' }
+  }
+
+  async flushToSyncManager(
+    syncManager: { dispatch: (op: { device_id: string; seq: number; [k: string]: any }) => Promise<any> },
+    gate: BleRelayGate,
+    sourceId = 'ble-mesh',
+    nowMs = Date.now(),
+  ): Promise<{ forwarded: number; rejected: number }> {
+    let forwarded = 0
+    let rejected = 0
+    for (const beacon of this.retrieve(this.size || 10)) {
+      const decision = gate.evaluate(beacon, sourceId, nowMs)
+      if (!decision.forward) {
+        rejected++
+        this.remove(beacon)
+        continue
+      }
+      await syncManager.dispatch({
+        device_id: beacon.signer,
+        seq: beacon.seq,
+        type: 'ble_beacon',
+        incidentId: beacon.incidentId,
+        geohash: beacon.geohash,
+        severity: beacon.severity,
+        issuedAt: beacon.issuedAt,
+        expiresAt: beacon.expiresAt,
+        note: beacon.note,
+        signer: beacon.signer,
+      })
+      this.remove(beacon)
+      forwarded++
+    }
+    return { forwarded, rejected }
   }
 
   /**

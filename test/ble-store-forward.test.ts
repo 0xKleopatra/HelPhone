@@ -5,7 +5,8 @@
 
 import { describe, it, expect, beforeEach } from 'vitest'
 import { BleStoreForwardManager } from '../src/lib/bleStoreForward'
-import { Beacon } from '../src/lib/bleRelay'
+import { BleRelayGate, signBeacon, type Beacon } from '../src/lib/bleRelay'
+import { generateEd25519Keypair } from '../src/lib/crypto.js'
 
 function createTestBeacon(overrides: Partial<Beacon> = {}): Beacon {
   const now = Math.floor(Date.now() / 1000)
@@ -88,6 +89,25 @@ describe('BleStoreForwardManager', () => {
 
     manager.remove(beacon)
     expect(manager.size).toBe(0)
+  })
+
+  it('flushes verified beacons into sync manager and rejects tampered ones at gate', async () => {
+    const kp = generateEd25519Keypair()
+    const bad = generateEd25519Keypair()
+    const gate = new BleRelayGate({ trustedSigners: [kp.publicKey] })
+    const now = Math.floor(Date.now() / 1000)
+    const good = signBeacon({ v: 0, incidentId: 'test-incident', geohash: '9q8yy', severity: 2, seq: 10, issuedAt: now, expiresAt: now + 300, note: 'ok' }, kp.publicKey, kp.secretKey)
+    const tampered = { ...good, note: 'tampered' }
+    manager.store(good, 0)
+    manager.store(tampered as any, 0)
+    const dispatched: any[] = []
+    const syncManager = { dispatch: async (op: any) => { dispatched.push(op); return { stored: true, outbox: false } } }
+    const res = await manager.flushToSyncManager(syncManager, gate)
+    expect(dispatched.length).toBe(1)
+    expect(dispatched[0].incidentId).toBe('test-incident')
+    expect(res.forwarded).toBe(1)
+    expect(res.rejected).toBe(1)
+    expect(bad.publicKey).not.toBe(kp.publicKey)
   })
 
   it('retrieves in freshness order (newest first)', () => {

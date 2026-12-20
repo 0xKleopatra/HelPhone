@@ -15,6 +15,9 @@ import {
   FRAGMENT_HEADER_BYTES,
   MAX_BEACON_TTL_S,
 } from '../src/lib/bleRelay.js'
+import { BleStoreForwardManager } from '../src/lib/bleStoreForward.ts'
+import { SyncManager } from '../src/lib/syncManager.ts'
+import { LwwElementSet } from '../src/lib/crdt.ts'
 
 describe('ISP-113 BLE gossip spike (#783): beacon v0 unit harness', () => {
   const NOW_S = 1_800_000_000
@@ -56,6 +59,45 @@ describe('ISP-113 BLE gossip spike (#783): beacon v0 unit harness', () => {
       expect(isPayloadAllowedOnBearer('crdt-bulk', 'ble-trickle')).toBe(false)
       expect(isPayloadAllowedOnBearer('incident-beacon', 'ble-trickle')).toBe(true)
       expect(isPayloadAllowedOnBearer('telemetry', 'broadband')).toBe(true)
+    })
+  })
+
+  describe('BLE ingress into sync path', () => {
+    it('forwards verified beacon into sync manager and rejects tampered beacon', async () => {
+      const store = new BleStoreForwardManager(10, 60_000, 10_000)
+      const gate = new BleRelayGate({ trustedSigners: [station.publicKey] })
+      const good = make({ seq: 77 })
+      const tampered = { ...good, note: 'tampered' }
+      store.store(good, 0)
+      store.store(tampered, 0)
+      const sync = new SyncManager(new LwwElementSet('device-a', 'local'))
+      const dispatched = []
+      sync.dispatch = async (op) => { dispatched.push(op); return { stored: true, outbox: false } }
+      const result = await store.flushToSyncManager(sync, gate, 'peer-a', NOW_MS)
+      expect(result.forwarded).toBe(1)
+      expect(result.rejected).toBe(1)
+      expect(dispatched).toHaveLength(1)
+      expect(dispatched[0].type).toBe('ble_beacon')
+      expect(dispatched[0].incidentId).toBe('inc-1')
+    })
+
+    it('merges after BLE partition when HQ rejoins', async () => {
+      const { IncidentMapReplica, connectReplica } = await import('../src/services/incidentMapSync.js')
+      class MemChannel { constructor(){ this.peers=[]; } postMessage(data){ for (const p of this.peers) p.onmessage({data}); } }
+      const a = new IncidentMapReplica('hq', { now: () => NOW_MS })
+      const b = new IncidentMapReplica('field', { now: () => NOW_MS })
+      const ca = new MemChannel(); const cb = new MemChannel(); ca.peers=[cb]; cb.peers=[ca]
+      const la = connectReplica(a, ca); const lb = connectReplica(b, cb)
+      b.set('incident/1', { status: 'open' })
+      lb.notify()
+      // partition: no delivery
+      ca.peers=[]; cb.peers=[]
+      b.set('incident/1', { status: 'resolved' })
+      // rejoin
+      ca.peers=[cb]; cb.peers=[ca]
+      lb.sync(); la.sync(); lb.sync(); la.sync()
+      expect(a.get('incident/1').status).toBe('resolved')
+      la.close(); lb.close()
     })
   })
 
