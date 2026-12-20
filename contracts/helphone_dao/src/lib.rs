@@ -51,6 +51,10 @@ pub enum DataKey {
     OracleChangeCount,
     OracleChange(u64, u32),
     OracleChangeApproval(u64, u32, Address),
+    /// Persistent seed entry keyed by node identity address.
+    SeedEntry(Address),
+    /// Instance-level ordered index: Vec<Address> of all seed identities.
+    SeedIndex,
 }
 
 // ── Types ──────────────────────────────────────────────────────────
@@ -98,6 +102,10 @@ pub enum ProposalType {
     FundAllocation,
     ParameterChange,
     General,
+    /// Add a new federation bootstrap node to the on-chain seed list.
+    AddPeerSeed,
+    /// Remove an existing federation bootstrap node from the seed list.
+    RemovePeerSeed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -158,6 +166,11 @@ pub enum DaoError {
     PriceFeedDown = 29,
     InvalidPrice = 30,
     Overflow = 31,
+    SeedListFull = 32,
+    SeedNotFound = 33,
+    SeedAlreadyExists = 34,
+    InvalidDomain = 35,
+    InvalidVaultRoot = 36,
 }
 
 // ── Events ─────────────────────────────────────────────────────────
@@ -213,6 +226,21 @@ pub struct ProposalCancelledEvent<'a> {
     #[topic]
     pub proposal_id: &'a u64,
     pub approvals: &'a u32,
+}
+
+#[contractevent(topics = ["seed-added"], data_format = "map")]
+pub struct PeerSeedAddedEvent<'a> {
+    #[topic]
+    pub identity: &'a Address,
+    pub domain: &'a soroban_sdk::String,
+    pub proposal_id: &'a u64,
+}
+
+#[contractevent(topics = ["seed-removed"], data_format = "map")]
+pub struct PeerSeedRemovedEvent<'a> {
+    #[topic]
+    pub identity: &'a Address,
+    pub proposal_id: &'a u64,
 }
 
 fn key_admin() -> Symbol {
@@ -1296,6 +1324,209 @@ impl HelPhoneDao {
         Ok(payout)
     }
 
+
+    // ── Peer Seed List (issue #857) ──────────────────────────────────────────
+
+    /// Propose adding `identity` to the on-chain peer seed list.
+    /// The proposal goes through the standard DAO vote + timelock.
+    /// `domain` must be non-empty and ≤ MAX_DOMAIN_LEN bytes.
+    /// `vault_root` must be exactly 32 bytes (a commitment hash).
+    /// Fails if `identity` is already in the seed list.
+    pub fn propose_add_seed(
+        env: Env,
+        proposer: Address,
+        identity: Address,
+        domain: soroban_sdk::String,
+        vault_root: soroban_sdk::Bytes,
+    ) -> Result<u64, DaoError> {
+        proposer.require_auth();
+
+        if domain.len() == 0 || domain.len() > MAX_DOMAIN_LEN {
+            return Err(DaoError::InvalidDomain);
+        }
+        if vault_root.len() != 32 {
+            return Err(DaoError::InvalidVaultRoot);
+        }
+        if env.storage().persistent().has(&DataKey::SeedEntry(identity.clone())) {
+            return Err(DaoError::SeedAlreadyExists);
+        }
+
+        let index: SorobanVec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::SeedIndex)
+            .unwrap_or(SorobanVec::new(&env));
+        if index.len() >= MAX_SEEDS {
+            return Err(DaoError::SeedListFull);
+        }
+
+        let title = soroban_sdk::String::from_str(&env, "Add peer seed");
+        let description = domain.clone();
+        let payload = soroban_sdk::Bytes::new(&env);
+
+        Self::create_proposal(
+            env,
+            proposer,
+            title,
+            description,
+            ProposalType::AddPeerSeed,
+            payload,
+        )
+    }
+
+    /// Propose removing `identity` from the on-chain peer seed list.
+    /// Fails immediately if `identity` is not currently in the list.
+    pub fn propose_remove_seed(
+        env: Env,
+        proposer: Address,
+        identity: Address,
+    ) -> Result<u64, DaoError> {
+        proposer.require_auth();
+
+        if !env.storage().persistent().has(&DataKey::SeedEntry(identity.clone())) {
+            return Err(DaoError::SeedNotFound);
+        }
+
+        let title = soroban_sdk::String::from_str(&env, "Remove peer seed");
+        let description = soroban_sdk::String::from_str(&env, "");
+        let payload = soroban_sdk::Bytes::new(&env);
+
+        Self::create_proposal(
+            env,
+            proposer,
+            title,
+            description,
+            ProposalType::RemovePeerSeed,
+            payload,
+        )
+    }
+
+    /// Execute a passed + queued AddPeerSeed or RemovePeerSeed proposal.
+    /// Must be called after `execute_proposal`; this performs the state write.
+    pub fn apply_seed_proposal(
+        env: Env,
+        proposal_id: u64,
+        identity: Address,
+        domain: soroban_sdk::String,
+        vault_root: soroban_sdk::Bytes,
+    ) -> Result<(), DaoError> {
+        let proposal: Proposal = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Proposal(proposal_id))
+            .ok_or(DaoError::ProposalNotFound)?;
+
+        if proposal.status != ProposalStatus::Executed {
+            return Err(DaoError::NotPassed);
+        }
+
+        match proposal.proposal_type {
+            ProposalType::AddPeerSeed => {
+                if domain.len() == 0 || domain.len() > MAX_DOMAIN_LEN {
+                    return Err(DaoError::InvalidDomain);
+                }
+                if vault_root.len() != 32 {
+                    return Err(DaoError::InvalidVaultRoot);
+                }
+                if env.storage().persistent().has(&DataKey::SeedEntry(identity.clone())) {
+                    return Err(DaoError::SeedAlreadyExists);
+                }
+
+                let mut index: SorobanVec<Address> = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::SeedIndex)
+                    .unwrap_or(SorobanVec::new(&env));
+                if index.len() >= MAX_SEEDS {
+                    return Err(DaoError::SeedListFull);
+                }
+                index.push_back(identity.clone());
+                env.storage().instance().set(&DataKey::SeedIndex, &index);
+
+                let entry = PeerSeed {
+                    identity: identity.clone(),
+                    domain: domain.clone(),
+                    vault_root,
+                    updated_at: env.ledger().timestamp(),
+                };
+                env.storage().persistent().set(&DataKey::SeedEntry(identity.clone()), &entry);
+
+                PeerSeedAddedEvent {
+                    identity: &identity,
+                    domain: &domain,
+                    proposal_id: &proposal_id,
+                }
+                .publish(&env);
+            }
+            ProposalType::RemovePeerSeed => {
+                if !env.storage().persistent().has(&DataKey::SeedEntry(identity.clone())) {
+                    return Err(DaoError::SeedNotFound);
+                }
+                env.storage().persistent().remove(&DataKey::SeedEntry(identity.clone()));
+
+                let mut index: SorobanVec<Address> = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::SeedIndex)
+                    .unwrap_or(SorobanVec::new(&env));
+                // Linear remove — seed lists are small (≤256).
+                let pos = index.iter().position(|a| a == identity);
+                if let Some(i) = pos {
+                    index.remove(i as u32);
+                    env.storage().instance().set(&DataKey::SeedIndex, &index);
+                }
+
+                PeerSeedRemovedEvent {
+                    identity: &identity,
+                    proposal_id: &proposal_id,
+                }
+                .publish(&env);
+            }
+            _ => return Err(DaoError::InvalidProposal),
+        }
+
+        Ok(())
+    }
+
+    /// Paginated query of all peer seeds.  Returns up to `page_size` entries
+    /// starting at `offset`.  A new node can bootstrap by calling this in
+    /// pages until it has at least k seeds.
+    pub fn get_seeds(
+        env: Env,
+        offset: u32,
+        page_size: u32,
+    ) -> SorobanVec<PeerSeed> {
+        let index: SorobanVec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::SeedIndex)
+            .unwrap_or(SorobanVec::new(&env));
+
+        let mut result = SorobanVec::new(&env);
+        let end = (offset.saturating_add(page_size)).min(index.len());
+        let mut i = offset;
+        while i < end {
+            let identity = index.get(i).unwrap();
+            if let Some(entry) = env.storage().persistent().get::<DataKey, PeerSeed>(
+                &DataKey::SeedEntry(identity),
+            ) {
+                result.push_back(entry);
+            }
+            i = i.saturating_add(1);
+        }
+        result
+    }
+
+    /// Returns the total number of peer seeds currently in the list.
+    pub fn seed_count(env: Env) -> u32 {
+        let index: SorobanVec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::SeedIndex)
+            .unwrap_or(SorobanVec::new(&env));
+        index.len()
+    }
+
     /// Admin: transfer admin role.
     pub fn transfer_admin(
         env: Env,
@@ -1348,3 +1579,26 @@ pub fn validate_checkpoint_retention(
 
 #[cfg(test)]
 mod test;
+
+// ── Peer Seed List (issue #857 / ADR-018 Phase 1) ──────────────────────────
+
+/// Maximum number of peer seeds the DAO may hold on-chain.
+const MAX_SEEDS: u32 = 256;
+
+/// Maximum byte length of a domain string (e.g. "node.example.com:8080").
+const MAX_DOMAIN_LEN: u32 = 253;
+
+/// A federation bootstrap node entry keyed by its identity address.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct PeerSeed {
+    /// Soroban address used as the node identity (uniqueness key).
+    pub identity: Address,
+    /// Domain name or host:port for federation bootstrap.
+    pub domain: soroban_sdk::String,
+    /// Vault-root hash as published in this node's TrustBundle.
+    pub vault_root: soroban_sdk::Bytes,
+    /// Ledger timestamp when this entry was last changed.
+    pub updated_at: u64,
+}
+
