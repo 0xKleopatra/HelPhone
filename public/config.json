@@ -1,6 +1,13 @@
 {
   "version": "1.1.0",
   "updatedAt": "2026-11-24T00:00:00Z",
+  "cost_envelopes": {
+    "adr": "ADR-005",
+    "evmSingleVerifyGas": 312450,
+    "evmAggregatedFiveGas": 318900,
+    "sorobanSingleVerifyCpu": 18400000,
+    "sorobanAggregatedFiveCpu": 19100000
+  },
   "dispatch": {
     "owner": "@helphone-dispatch-owner",
     "adr": "ADR-020",
