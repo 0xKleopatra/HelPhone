@@ -639,3 +639,26 @@ describe('ADR-018 — trust-anchor first-contact bootstrapping', () => {
     expect(machine.getState()).toBe(STATES.ACTIVE)
   })
 })
+
+describe('federation halt propagation and warrant canary (#1057)', () => {
+  it('blocks forwarding to a halted peer even when cost overrides are attempted', async () => {
+    const { FederationHaltRegistry } = await import('../server/lib/federationHalt.ts')
+    const registry = new FederationHaltRegistry()
+    expect(registry.canForwardTo('node-eu-1')).toBe(true)
+
+    registry.applyHalt({
+      version: '1.0',
+      payloadType: 'halt',
+      nodeId: 'node-eu-1',
+      jurisdiction: 'EU',
+      issuedAt: new Date().toISOString(),
+      signerKeyId: 'maint-1',
+      signature: 'sig',
+      exemptFromShedding: true,
+      costControlBypassAllowed: false,
+    })
+
+    expect(registry.canForwardTo('node-eu-1', true)).toBe(false)
+    expect(registry.canForwardTo('node-us-1', true)).toBe(true)
+  })
+})
