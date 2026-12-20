@@ -34,18 +34,43 @@ export default function IncidentMapSyncPanel({
       setStatus("Map sync is unavailable in this browser.");
       return undefined;
     }
+    let cancelled = false;
     const refresh = () => setView(snapshot(replica, now));
     const link = connectReplica(replica, channel, {
       onChange: refresh,
       onRefused: (id) => setStatus(`Ignored updates from removed device ${id}.`),
     });
     linkRef.current = link;
-    link.sync();
+    (async () => {
+      try {
+        const resumed = await replica.resumeFromHydrationStore({
+          storeName: `helphone-incident-map-${replica.clientId}`,
+          fetcher: globalThis.fetch?.bind(globalThis),
+          apiBase: "/api",
+          onProgress: (p) => {
+            if (!cancelled && p?.phase === "complete") {
+              setStatus(p.recoveredFromCorruptReceipt ? "Recovered from invalid join receipt; fully rehydrated." : "Resumed incident map from local checkpoint.");
+            }
+          },
+        });
+        if (!cancelled && resumed?.receiptVerification && resumed.receiptVerification.complete === false) {
+          setStatus("Join receipt could not be fully verified; using local state.");
+        }
+      } catch {
+        if (!cancelled) setStatus("Local resume unavailable; continuing with live sync.");
+      } finally {
+        if (!cancelled) {
+          link.sync();
+          refresh();
+        }
+      }
+    })();
     const timer = setInterval(() => {
       link.sync();
       refresh();
     }, GOSSIP_EVERY_MS);
     return () => {
+      cancelled = true;
       clearInterval(timer);
       link.close();
       if (typeof channel.close === "function") channel.close();

@@ -12,8 +12,8 @@
     "note": "No production import; integration pending"
   },
   "src/lib/bleRelay.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "BLE beacon framing/verify gate used by BLE store-forward ingress (issue #1120 / ADR-022)."
   },
   "src/lib/buildManifestIntegrity.js": {
     "state": "wired",
@@ -112,8 +112,8 @@
     "note": "No production import; integration pending"
   },
   "src/lib/txBatcher.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired into Soroban submission budget enforcement (issue #1118)."
   },
   "src/lib/webrtc.ts": {
     "state": "prototype-only",
@@ -130,5 +130,13 @@
   "server/db/partitioning.js": {
     "state": "prototype-only",
     "note": "No production import; integration pending"
+  },
+  "src/lib/bleStoreForward.ts": {
+    "state": "wired",
+    "note": "Wired as BLE ingress adapter into sync path behind verify-before-forward gate (issue #1120)."
+  },
+  "src/lib/hydrationStore.js": {
+    "state": "wired",
+    "note": "Wired into resumable CRDT boot via incident map hydration (issue #1119)."
   }
 }

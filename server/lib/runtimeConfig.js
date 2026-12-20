@@ -21,6 +21,15 @@ export const SECRET_ENV_KEYS = Object.freeze({
   proverUrl: ["PROVER_URL", "ZK_PROVER_URL"],
 });
 
+export function antiSpoofConfigFromEnv(env = process.env) {
+  return {
+    enabled: env.ANTI_SPOOF_ENABLED !== "false",
+    redisEnabled: env.ANTI_SPOOF_REDIS_ENABLED !== "false",
+    nullifierTtlMs: Number(env.ANTI_SPOOF_NULLIFIER_TTL_MS) || 10 * 60 * 1000,
+    epochDurationMs: Number(env.ANTI_SPOOF_EPOCH_MS) || 5 * 60 * 1000,
+  };
+}
+
 /** Read the currently configured secrets from an env-like object. */
 export function secretsFromEnv(env = process.env) {
   const out = {};

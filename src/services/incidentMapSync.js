@@ -31,6 +31,9 @@
 
 import { StateVectorDoc, stableStateVector } from "./crdtSync.js";
 import { decodeGossip, encodeGossip } from "../lib/crdtWire.js";
+import { HydrationStore } from "../lib/hydrationStore.js";
+import { createJoinReceipt, verifyJoinCompleteness } from "../lib/joinReceipt.js";
+import { BleStoreForwardManager } from "../lib/bleStoreForward.ts";
 
 export const ROSTER_PREFIX = "__roster/";
 const isRosterKey = (k) => k.startsWith(ROSTER_PREFIX);
@@ -59,13 +62,75 @@ export class IncidentMapReplica {
     this.known = new Map();
     /** member → time we last heard from it directly */
     this.lastHeard = new Map();
-    this.metrics = { sentBytes: 0, receivedBytes: 0, refused: 0, prunes: 0, droppedOps: 0, droppedTombstones: 0 };
+    this.metrics = { sentBytes: 0, receivedBytes: 0, refused: 0, prunes: 0, droppedOps: 0, droppedTombstones: 0, bleForwarded: 0, bleRejected: 0 };
     /**
      * Ids removed from the roster for good. Kept outside the document because
      * the roster delete is itself a tombstone and is eventually pruned.
      */
     this.retiredIds = new Set();
     this.doc.set(ROSTER_PREFIX + clientId, { joinedAt: now() });
+    this.bleIngress = new BleStoreForwardManager();
+  }
+
+  async ingestBleBeacon(beacon, gate, sourceId = "ble-mesh") {
+    const res = this.bleIngress.ingestVerifiedBeacon(beacon, sourceId, gate, this.now());
+    if (res.accepted && res.beacon) {
+      this.doc.set(`incident/${res.beacon.incidentId}`, {
+        incidentId: res.beacon.incidentId,
+        geohash: res.beacon.geohash,
+        severity: res.beacon.severity,
+        seq: res.beacon.seq,
+        issuedAt: res.beacon.issuedAt,
+        expiresAt: res.beacon.expiresAt,
+        note: res.beacon.note,
+        signer: res.beacon.signer,
+        source: "ble",
+      });
+      this.metrics.bleForwarded++;
+    } else {
+      this.metrics.bleRejected++;
+    }
+    return res;
+  }
+
+  async resumeFromHydrationStore({ storeName, fetcher, apiBase = "/api", onProgress = () => {} } = {}) {
+    const store = await HydrationStore.open(globalThis.indexedDB, storeName || `helphone-crdt-${this.clientId}`);
+    try {
+      const result = await import("./crdtSync.js").then((m) =>
+        m.hydratePaged({
+          doc: this.doc,
+          fetcher,
+          apiBase,
+          storage: store,
+          opsLog: store,
+          onProgress,
+        }),
+      );
+      this._lastJoinReceipt = result?.receipt ?? null;
+      this._lastJoinReceiptVerification = result?.receiptVerification ?? null;
+      return result;
+    } catch (err) {
+      // Corrupted/invalid receipt or bad checkpoint: fall back to a full rehydrate.
+      if (err?.name === "HydrationIntegrityError" || err?.reason === "hash_mismatch") {
+        await store.clearOps();
+        await store.removeItem("crdt_resume_vector");
+        const m = await import("./crdtSync.js");
+        const result = await m.hydratePaged({
+          doc: this.doc,
+          fetcher,
+          apiBase,
+          storage: store,
+          opsLog: store,
+          onProgress,
+        });
+        this._lastJoinReceipt = result?.receipt ?? null;
+        this._lastJoinReceiptVerification = result?.receiptVerification ?? null;
+        return { ...result, recoveredFromCorruptReceipt: true };
+      }
+      throw err;
+    } finally {
+      store.close();
+    }
   }
 
   // ── Map API ───────────────────────────────────────────────────────────────
