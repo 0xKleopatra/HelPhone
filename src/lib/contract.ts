@@ -17,6 +17,7 @@ import {
   StrKey,
 } from "@stellar/stellar-sdk";
 import { parseEndpointList } from "./networkEstimator";
+import { createNetworkTransport } from "../services/networkTransport";
 import { currentOrigin, resolveEndpoint } from "./endpointDefaults";
 import { initRpcHealth, reportRpcFailure } from "./rpcHealth";
 import { toAssetRow, toAmount, classifyOracleError, ORACLE_ERROR_MESSAGES } from "./treasury";
@@ -889,13 +890,29 @@ export function subscribeToContractEvents(onEvent) {
     }
   };
 
+  let activeTransport = null;
+  try {
+    activeTransport = createNetworkTransport({
+      endpoints: { sse: EVENTS_URL },
+      onMessage: (msg) => deliver(msg),
+    });
+    activeTransport.start?.();
+  } catch {
+    activeTransport = null;
+  }
   connectWebSocket();
   return () => {
     stopped = true;
+    activeTransport?.stop?.();
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     es?.close();
     ws?.close(1000, "Unsubscribed");
   };
+}
+
+/** Expose transport metrics (reconnectGapsMs, fallbacks, failures, migrationsSurvived) (#1046). */
+export function getContractTransportMetrics(transport) {
+  return transport?.getMetrics?.() ?? null;
 }
 
 export async function getWalletBalances(address) {

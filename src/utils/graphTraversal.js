@@ -970,3 +970,29 @@ export function generateRoadNetworkGeoJSON({
     }
   return { type: "FeatureCollection", features };
 }
+
+/**
+ * Admissible ALT (A*, Landmarks, Triangle inequality) lower-bound heuristic (#1047).
+ * Given precomputed distances from each landmark `L` (`distFrom[L][node]`) and to each
+ * landmark (`distTo[L][node]`), returns `max_L max(distTo[L][u] - distTo[L][t], distFrom[L][t] - distFrom[L][u])`.
+ */
+export function altLandmarkHeuristic(landmarks, u, target) {
+  let best = 0;
+  for (let i = 0; i < landmarks.length; i++) {
+    const { distFrom, distTo } = landmarks[i];
+    const lb1 = distTo[u] - distTo[target];
+    const lb2 = distFrom[target] - distFrom[u];
+    if (lb1 > best) best = lb1;
+    if (lb2 > best) best = lb2;
+  }
+  return best > 0 ? best : 0;
+}
+
+/**
+ * Verify that a time-weighted straight-line heuristic `distanceMeters / maxSpeedMps`
+ * never overestimates the true edge travel time.
+ */
+export function isTimeWeightedAdmissible(distanceMeters, edgeTimeSeconds, maxSpeedMps) {
+  if (!(maxSpeedMps > 0)) return false;
+  return distanceMeters / maxSpeedMps <= edgeTimeSeconds + 1e-9;
+}
