@@ -1491,11 +1491,14 @@ impl HelPhoneDao {
     /// Paginated query of all peer seeds.  Returns up to `page_size` entries
     /// starting at `offset`.  A new node can bootstrap by calling this in
     /// pages until it has at least k seeds.
+    /// Maximum entries returned per `get_seeds` call (ledger-budget bound).
     pub fn get_seeds(
         env: Env,
         offset: u32,
         page_size: u32,
     ) -> SorobanVec<PeerSeed> {
+        // Cap page_size to bound per-call ledger resource usage.
+        let page_size = page_size.min(50);
         let index: SorobanVec<Address> = env
             .storage()
             .instance()
