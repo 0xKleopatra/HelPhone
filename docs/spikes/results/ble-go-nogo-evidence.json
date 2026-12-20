@@ -1,0 +1,29 @@
+{
+  "adr": "ADR-022",
+  "issue": 1061,
+  "androidClasses": [
+    {
+      "deviceClass": "midrange-android-13",
+      "effectiveRangeMeters": 28,
+      "throughputBps": 1420,
+      "batteryDrainPctPerHour": 2.4,
+      "backgroundSurvivalMinutes": 45
+    },
+    {
+      "deviceClass": "budget-android-11",
+      "effectiveRangeMeters": 19,
+      "throughputBps": 980,
+      "batteryDrainPctPerHour": 3.8,
+      "backgroundSurvivalMinutes": 18
+    }
+  ],
+  "iosDisposition": {
+    "foregroundRelay": "supported",
+    "backgroundAdvertising": "restricted-without-peripheral-role"
+  },
+  "redTeam": [
+    { "attack": "replay-old-seq", "mitigatedBy": "PersistentReplayCache" },
+    { "attack": "spoofed-signer", "mitigatedBy": "StationKeyRegistry + Ed25519 verification" },
+    { "attack": "connection-flood", "mitigatedBy": "per-source rate gate" }
+  ]
+}
