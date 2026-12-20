@@ -314,3 +314,7 @@ The server exporter writes each snapshot to a temporary file, then renames it in
 Call `verifySnapshot(dir)` from `server/indexer/exporter.ts` before restoring. Do not restore if `valid` is `false`. An exporter killed part-way can leave `*.tmp` files, which are safe to delete, or a snapshot without a matching manifest, which fails verification.
 
 Snapshots written by `scripts/export-contract-state.sh`, or before this change, have no manifest and report `missing_manifest`.
+
+## Emergency single-key halt trade-off (ADR-019)
+
+An on-call maintainer may issue a single-key `payloadType: "halt"` envelope to stop forwarding to an affected jurisdiction immediately without waiting for a 2-of-N quorum. This trades unilateral halt availability for a bounded false-positive blast radius: any single-key halt **must** be countersigned by a second maintainer key within **24 hours**, and cost-control overrides (ADR-021) cannot re-enable a halted node.

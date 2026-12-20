@@ -159,6 +159,12 @@
       "maintainer_vault": { "maxFootprintUnits": 2000, "tier": "P2" }
     }
   },
+  "jurisdictions": {
+    "adr": "ADR-019",
+    "failClosedWhenUnsigned": true,
+    "legalApprovalGate": "@helphone-maintainers",
+    "entries": {}
+  },
   "auditLog": [
     {
       "timestamp": "2026-10-16T00:00:00Z",

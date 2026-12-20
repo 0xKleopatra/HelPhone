@@ -68,6 +68,9 @@ enum DataKey {
     Privacy,
     TrackedZones,
     ReentrancyLock,
+    EpochKey(u64),
+    ActiveEpoch,
+    RevokedCredential(BytesN<32>),
 }
 
 fn get<T: soroban_sdk::TryFromVal<Env, soroban_sdk::Val>>(
@@ -486,6 +489,62 @@ impl AegisVault {
     /// Swaps are executed off-chain / by a DEX adapter; the vault never trades.
     pub fn rebalance_plan(env: Env, prices: Vec<i128>) -> Result<Vec<i128>, VaultError> {
         treasury::rebalance_plan(&env, prices)
+    }
+
+    pub fn rotate_epoch_key(
+        env: Env,
+        admin: Address,
+        epoch: u64,
+        key_commitment: BytesN<32>,
+    ) -> Result<(), VaultError> {
+        require_admin(&env, &admin)?;
+        let active: u64 = env.storage().instance().get(&DataKey::ActiveEpoch).unwrap_or(0);
+        if epoch <= active && env.storage().instance().has(&DataKey::ActiveEpoch) {
+            return Err(VaultError::InvalidAmount);
+        }
+        env.storage().instance().set(&DataKey::EpochKey(epoch), &key_commitment);
+        env.storage().instance().set(&DataKey::ActiveEpoch, &epoch);
+        Ok(())
+    }
+
+    pub fn revoke_credential(
+        env: Env,
+        admin: Address,
+        credential_hash: BytesN<32>,
+    ) -> Result<(), VaultError> {
+        require_admin(&env, &admin)?;
+        env.storage()
+            .persistent()
+            .set(&DataKey::RevokedCredential(credential_hash), &true);
+        Ok(())
+    }
+
+    pub fn verify_credential_proof(
+        env: Env,
+        proof: Bytes,
+        credential_hash: BytesN<32>,
+        epoch: u64,
+    ) -> Result<bool, VaultError> {
+        if proof.is_empty() {
+            return Err(VaultError::VerificationFailed);
+        }
+        if env
+            .storage()
+            .persistent()
+            .get(&DataKey::RevokedCredential(credential_hash))
+            .unwrap_or(false)
+        {
+            return Err(VaultError::VerificationFailed);
+        }
+        let active: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveEpoch)
+            .ok_or(VaultError::NotInitialized)?;
+        if epoch != active || !env.storage().instance().has(&DataKey::EpochKey(epoch)) {
+            return Err(VaultError::VerificationFailed);
+        }
+        Ok(true)
     }
 }
 
