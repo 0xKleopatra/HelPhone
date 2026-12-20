@@ -41,6 +41,7 @@ export class TelemetryBuffers {
 
   count = 0
   dropped = 0
+  droppedFrames = 0
   seq = 0
   tsSec = 0
   /** Increment on every ingest so the GL layer knows what to upload. */
@@ -67,45 +68,55 @@ export class TelemetryBuffers {
    * Ingest one verified frame. Returns the number of records written.
    * Malformed frames increment `dropped` and never throw.
    */
-  ingest(frameBytes: Uint8Array | ArrayBuffer): number {
-    const result = verifyFrame(frameBytes)
-    if (!result.ok) {
+  ingest(frameBytes: Uint8Array | ArrayBuffer, onDroppedFrame?: (reason: string) => void): number {
+    try {
+      const result = verifyFrame(frameBytes)
+      if (!result.ok) {
+        this.dropped++
+        this.droppedFrames++
+        onDroppedFrame?.("dropped_frame")
+        return 0
+      }
+      const { bb, pos } = result.frame as { bb: ByteBuffer; pos: number }
+      const { vec, count } = objectsVector(bb, pos)
+      this.seq = result.frame.seq()
+      this.tsSec = result.frame.tsSec()
+
+      const room = Math.min(count, this.capacity - this.count)
+      if (room < count) this.dropped += count - room
+
+      let n = this.count
+      for (let i = 0; i < room; i++) {
+        const table = objectAt(bb, vec, i)
+        const idPos = scalarFieldPosition(bb, table, 0)
+        const kindPos = scalarFieldPosition(bb, table, 1)
+        const statusPos = scalarFieldPosition(bb, table, 2)
+        const latPos = scalarFieldPosition(bb, table, 3)
+        const lngPos = scalarFieldPosition(bb, table, 4)
+        const headingPos = scalarFieldPosition(bb, table, 5)
+
+        const lat = latPos ? bb.readFloat64(latPos) : 0
+        const lng = lngPos ? bb.readFloat64(lngPos) : 0
+        this.ids[n] = idPos ? bb.readUint32(idPos) : 0
+        this.kinds[n] = kindPos ? bb.readInt8(kindPos) : 0
+        this.statuses[n] = statusPos ? bb.readInt8(statusPos) : 0
+        this.lats[n] = lat
+        this.lngs[n] = lng
+        this.headings[n] = headingPos ? bb.readFloat32(headingPos) : 0
+        this.mercator[2 * n] = mercatorX(lng)
+        this.mercator[2 * n + 1] = mercatorY(lat)
+        n++
+      }
+      this.count = n
+      this.generation++
+      return room
+    } catch {
+      // Treat truncated / RangeError frames as dropped frames on the zero-copy path
       this.dropped++
+      this.droppedFrames++
+      onDroppedFrame?.("dropped_frame")
       return 0
     }
-    const { bb, pos } = result.frame as { bb: ByteBuffer; pos: number }
-    const { vec, count } = objectsVector(bb, pos)
-    this.seq = result.frame.seq()
-    this.tsSec = result.frame.tsSec()
-
-    const room = Math.min(count, this.capacity - this.count)
-    if (room < count) this.dropped += count - room
-
-    let n = this.count
-    for (let i = 0; i < room; i++) {
-      const table = objectAt(bb, vec, i)
-      const idPos = scalarFieldPosition(bb, table, 0)
-      const kindPos = scalarFieldPosition(bb, table, 1)
-      const statusPos = scalarFieldPosition(bb, table, 2)
-      const latPos = scalarFieldPosition(bb, table, 3)
-      const lngPos = scalarFieldPosition(bb, table, 4)
-      const headingPos = scalarFieldPosition(bb, table, 5)
-
-      const lat = latPos ? bb.readFloat64(latPos) : 0
-      const lng = lngPos ? bb.readFloat64(lngPos) : 0
-      this.ids[n] = idPos ? bb.readUint32(idPos) : 0
-      this.kinds[n] = kindPos ? bb.readInt8(kindPos) : 0
-      this.statuses[n] = statusPos ? bb.readInt8(statusPos) : 0
-      this.lats[n] = lat
-      this.lngs[n] = lng
-      this.headings[n] = headingPos ? bb.readFloat32(headingPos) : 0
-      this.mercator[2 * n] = mercatorX(lng)
-      this.mercator[2 * n + 1] = mercatorY(lat)
-      n++
-    }
-    this.count = n
-    this.generation++
-    return room
   }
 
   /** Plain-object projection — for popups and details only, never per frame. */
