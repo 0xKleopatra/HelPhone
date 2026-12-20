@@ -568,6 +568,128 @@
           }
         }
       }
+    },
+    "/zk/health": {
+      "get": {
+        "summary": "ZK prover health",
+        "description": "Reports whether the Noir prover backend is warmed and ready to generate proofs.",
+        "responses": {
+          "200": {
+            "description": "Prover readiness"
+          }
+        }
+      }
+    },
+    "/zk/finalized-root": {
+      "get": {
+        "summary": "Finalized ledger root",
+        "description": "Returns the most recently k-confirmed Stellar ledger for anchoring ZK proof inputs.",
+        "responses": {
+          "200": {
+            "description": "Finalized root"
+          },
+          "503": {
+            "description": "No finalized root available yet"
+          }
+        }
+      }
+    },
+    "/zk/prove": {
+      "post": {
+        "summary": "Generate a ZK proof",
+        "description": "Executes the Noir circuit and returns a proof and nullifier anchored to the finalized root.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["inputs"],
+                "properties": {
+                  "inputs": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Proof and nullifier"
+          },
+          "503": {
+            "description": "Prover not ready or no finalized root"
+          }
+        }
+      }
+    },
+    "/api/og-preview/{requestId}": {
+      "get": {
+        "summary": "Open Graph preview image",
+        "description": "Renders and caches a signed PNG preview for a help request.",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Tenant-Id",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "PNG image"
+          },
+          "400": {
+            "description": "Invalid requestId or tenantId"
+          },
+          "404": {
+            "description": "Request not found"
+          }
+        }
+      }
+    },
+    "/api/supply-chain": {
+      "get": {
+        "summary": "Supply chain security report",
+        "description": "JSON report covering lockfile integrity, CVEs, licenses and sustainability.",
+        "responses": {
+          "200": {
+            "description": "Supply chain report"
+          }
+        }
+      }
+    },
+    "/api/supply-chain/dashboard": {
+      "get": {
+        "summary": "Supply chain security dashboard",
+        "description": "Executive HTML dashboard for the supply chain security report.",
+        "responses": {
+          "200": {
+            "description": "HTML dashboard"
+          }
+        }
+      }
+    },
+    "/metrics/security": {
+      "get": {
+        "summary": "Supply chain Prometheus metrics",
+        "description": "Prometheus text-exposition gauges for the supply chain security report.",
+        "responses": {
+          "200": {
+            "description": "Prometheus metrics"
+          }
+        }
+      }
     }
   },
   "components": {

@@ -23,6 +23,86 @@ async function cryptoVerifiers() {
   return import('../../src/lib/crypto.js')
 }
 
+type KeyGenerationState = {
+  current: number
+  previous: number | null
+  revoked: Set<number>
+  rotatedAt: number
+}
+
+const KEY_GENERATION_OVERLAP_MS = 60_000
+const keyGenerationStore = new Map<string, KeyGenerationState>()
+
+export function keyGenerationFingerprint(publicKey: string): string {
+  return createHmac('sha256', 'helphone-keygen-audit').update(publicKey).digest('hex').slice(0, 16)
+}
+
+function getKeyGenerationState(publicKey: string): KeyGenerationState {
+  let state = keyGenerationStore.get(publicKey)
+  if (!state) {
+    state = { current: 0, previous: null, revoked: new Set<number>(), rotatedAt: 0 }
+    keyGenerationStore.set(publicKey, state)
+  }
+  return state
+}
+
+export function recordKeyGeneration(publicKey: string, generation: number, now = Date.now()): void {
+  const state = getKeyGenerationState(publicKey)
+  if (generation > state.current) {
+    if (state.previous !== null) state.revoked.add(state.previous)
+    state.previous = state.current || null
+    state.current = generation
+    state.rotatedAt = now
+  }
+}
+
+export function revokeKeyGeneration(publicKey: string, generation: number): void {
+  getKeyGenerationState(publicKey).revoked.add(generation)
+}
+
+export function clearKeyGenerationStore(): void {
+  keyGenerationStore.clear()
+}
+
+function auditKeyGeneration(publicKey: string, generation: number, outcome: string): void {
+  console.info('[auth.key-rotation]', {
+    event: 'key_generation_auth',
+    fingerprint: keyGenerationFingerprint(publicKey),
+    generation,
+    outcome,
+  })
+}
+
+function verifyKeyGeneration(publicKey: string, generation: number, now = Date.now()): AuthResult | { ok: true } {
+  const state = getKeyGenerationState(publicKey)
+  if (state.revoked.has(generation)) {
+    auditKeyGeneration(publicKey, generation, 'revoked')
+    return { ok: false, status: 401, error: 'Key generation revoked' }
+  }
+  if (state.current === 0 || generation === state.current) {
+    recordKeyGeneration(publicKey, generation, now)
+    auditKeyGeneration(publicKey, generation, 'accepted')
+    return { ok: true }
+  }
+  if (state.previous !== null && generation === state.previous) {
+    const withinOverlap = now - state.rotatedAt <= KEY_GENERATION_OVERLAP_MS
+    if (!withinOverlap) {
+      revokeKeyGeneration(publicKey, generation)
+      auditKeyGeneration(publicKey, generation, 'overlap-expired')
+      return { ok: false, status: 401, error: 'Key generation overlap expired' }
+    }
+    auditKeyGeneration(publicKey, generation, 'accepted-previous')
+    return { ok: true }
+  }
+  if (generation > state.current) {
+    recordKeyGeneration(publicKey, generation, now)
+    auditKeyGeneration(publicKey, generation, 'accepted-rotated')
+    return { ok: true }
+  }
+  auditKeyGeneration(publicKey, generation, 'stale')
+  return { ok: false, status: 401, error: 'Stale key generation' }
+}
+
 function verifyLegacySessionToken(token: string): { sub: string; username?: string; exp: number; jti?: string } | null {
   const parts = token.split('.')
   if (parts.length !== 3 || !process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) return null
@@ -141,6 +221,16 @@ export async function verifyRequestAuth(req: Request): Promise<AuthResult> {
       status: 401,
       error: 'Cryptographic signature verification failed or payload tampered',
     }
+  }
+
+  const generationHeader = req.header('X-Key-Generation')
+  if (generationHeader !== undefined) {
+    const generation = Number.parseInt(generationHeader, 10)
+    if (!Number.isFinite(generation) || generation < 0) {
+      return { ok: false, status: 401, error: 'Invalid key generation header' }
+    }
+    const generationResult = verifyKeyGeneration(publicKey, generation)
+    if (!generationResult.ok) return generationResult
   }
 
   return { ok: true, user: { publicKey, algorithm, timestamp } }
