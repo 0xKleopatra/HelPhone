@@ -47,6 +47,7 @@ unchecked CODEOWNERS review items.
 | [ADR-025](ADR-025-liability-signoff-workflow.md) | Liability Sign-off for Triage Shedding | Proposed | — |
 | [ADR-026](ADR-026-uv-tier-policy.md) | UV-tier policy for sensitive endpoints | Accepted (enforcement on the protected route and session-bound GraphQL mutations; remaining routes listed below as follow-up) | ISP-059 / #729, issue #924 |
 | [ADR-027](ADR-027-twin-module-canonicalization.md) | One canonical module per name (`.js`/`.ts` twins) | Accepted | #901 |
+| [ADR-029](ADR-029-retire-legacy-contract-workspace.md) | Retire the Legacy `contract/` Workspace | Accepted · **Owner:** @helphone-contract-owner | #1064 |
 <!-- ADR-INDEX-END -->
 
 ## Evidence status

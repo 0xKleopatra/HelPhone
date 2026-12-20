@@ -25,7 +25,7 @@ import {
   getRootAsFrame,
 } from "../src/lib/telemetryFrame.js";
 import { createTelemetryClient } from "../src/lib/telemetry.ts";
-import { eventsRouter } from "../server/routes/events.js";
+import { eventsRouter } from "../server/routes/events.ts";
 
 const object = (i = 0) => ({
   id: i + 1,

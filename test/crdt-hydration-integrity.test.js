@@ -211,6 +211,24 @@ describe('hydratePaged integrity (#930)', () => {
     expect(result.receiptVerification).toEqual({ complete: false, reason: 'hash_mismatch' });
     expect(result.receipt.verified).toBe(false);
   });
+
+  it('resumes from the last receipt after restart without full re-hydration', async () => {
+    const ops = makeOps(1200);
+    const server = createFakeServer(ops);
+    const store = await openStore('restart-resume');
+    const first = await hydrate(new LwwElementSet('client-r1', 'local'), server.fetcher, store);
+    expect(first.resumed).toBe(false);
+
+    const callsBefore = server.calls.length;
+    const restarted = new LwwElementSet('client-r1', 'local');
+    const second = await hydrate(restarted, server.fetcher, store);
+    const resumedCalls = server.calls.slice(callsBefore);
+
+    expect(second.resumed).toBe(true);
+    expect(resumedCalls.some((c) => c.path === '/api/sync/snapshot')).toBe(false);
+    expect(second.totalOps).toBe(0);
+    expect(digestOf(restarted)).toBe(server.digest.hash);
+  });
 });
 
 describe('hydratePaged error types', () => {

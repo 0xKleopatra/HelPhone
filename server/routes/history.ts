@@ -11,7 +11,7 @@
  */
 import { Router, type Request, type Response } from 'express';
 import type { ParsedEvent, CustodyMarker } from '../indexer/parser.js';
-import { getHistoryConn, getReplicationLagMs, getAsOfLsn, REPLICA_LAG_BUDGET_MS } from '../db/connection.js';
+import { getHistoryConn, getReplicationLagMs, getAsOfLsn, REPLICA_LAG_BUDGET_MS } from '../db/connection.ts';
 
 const router = Router();
 

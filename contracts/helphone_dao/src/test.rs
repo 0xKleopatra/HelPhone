@@ -660,3 +660,9 @@ fn sustainability_fee_matches_shared_vectors() {
     }
     assert!(checked > 0);
 }
+
+#[test]
+fn checkpoint_retention_rejects_pruning_inside_timelock_window() {
+    assert!(crate::validate_checkpoint_retention(1_000, 34_560, 120, 35_000).is_err());
+    assert!(crate::validate_checkpoint_retention(1_000, 34_560, 120, 35_680).is_ok());
+}

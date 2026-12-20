@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { hasExif, stripExifFromBuffer, calculateTargetSize, MAX_DIMENSION, DEFAULT_QUALITY } from '../src/lib/imageProcessor.js';
+import { hasExif, stripExifFromBuffer, calculateTargetSize, MAX_DIMENSION, DEFAULT_QUALITY } from '../src/lib/imageProcessor.ts';
 
 // Helper: build a tiny JPEG with EXIF APP1 segment
 function buildJpegWithExif(payloadSize = 100) {

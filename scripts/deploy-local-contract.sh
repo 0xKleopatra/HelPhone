@@ -26,7 +26,9 @@ stellar keys generate "${IDENTITY}" --network local --overwrite
 stellar keys fund "${IDENTITY}" --network local
 
 echo "[deploy-local-contract] building contract..."
-( cd "$(dirname "$0")/../contract" && stellar contract build )
+# ADR-029: contract/ is the retired legacy workspace; deploy from contracts/ instead.
+# Remove this comment once contract/ is physically deleted (2027-Q2).
+( cd "$(dirname "$0")/../contracts" && cargo build --release --target wasm32v1-none 2>/dev/null || cargo build --release --target wasm32-unknown-unknown )
 
 WASM_PATH="$(dirname "$0")/../contract/target/wasm32v1-none/release/helphone_contract.wasm"
 

@@ -16,8 +16,18 @@ function shortAddr(a) {
   return a.length > 12 ? `${a.slice(0, 5)}…${a.slice(-4)}` : a;
 }
 
+function costTrend(summary) {
+  if (!summary || !summary.totalEntries) return { label: "No snapshot data", tone: "rgba(242,236,220,0.5)" };
+  const exhausted = summary.exhaustedSubsidyEntries || 0;
+  const ratio = exhausted / Math.max(1, summary.totalEntries);
+  if (ratio >= 0.5) return { label: "Rising (subsidy pressure)", tone: "var(--hp-coral)" };
+  if (ratio > 0) return { label: "Watch (some exhausted)", tone: "#f2c26b" };
+  return { label: "Stable", tone: "var(--hp-teal)" };
+}
+
 /** Real-time multi-asset treasury reserves with daily disbursement usage. */
-export function TreasuryPanel({ rows, loading = false }) {
+export function TreasuryPanel({ rows, loading = false, stateCostSummary = null }) {
+  const trend = costTrend(stateCostSummary);
   return (
     <section aria-label="Treasury reserves" style={card}>
       <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Treasury reserves</h2>
@@ -64,6 +74,17 @@ export function TreasuryPanel({ rows, loading = false }) {
           })}
         </ul>
       )}
+      <div style={{ marginTop: "12px", paddingTop: "12px", borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "baseline" }}>
+          <strong style={{ fontSize: "13px" }}>State storage cost trend</strong>
+          <span data-testid="state-cost-trend" style={{ fontSize: "12px", color: trend.tone }}>{trend.label}</span>
+        </div>
+        <div style={muted}>
+          {stateCostSummary
+            ? `${stateCostSummary.totalEntries} entries · ${stateCostSummary.totalRentUnits} rent units · ${stateCostSummary.exhaustedSubsidyEntries} subsidy-exhausted`
+            : "No snapshot cost summary available."}
+        </div>
+      </div>
     </section>
   );
 }

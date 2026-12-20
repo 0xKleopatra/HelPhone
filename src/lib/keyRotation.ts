@@ -95,3 +95,32 @@ export function isRotationDue(lastRotationTimestamp: number, maxAgeDays: number 
   const now = Math.floor(Date.now() / 1000);
   return (now - lastRotationTimestamp) > maxAgeSeconds;
 }
+
+export interface StationKeyIssuance {
+  stationId: string;
+  generation: number;
+  publicKey: string;
+  issuedAt: number;
+  certificate: RotationCertificate;
+}
+
+/**
+ * Issue a BLE station key (HP-P020) using the same dual-signed rotation
+ * certificate as client key rotation. The private key is returned only to the
+ * caller for provisioning; callers must not log it.
+ */
+export async function issueStationKey(
+  stationId: string,
+  generation: number,
+  signingKeypair: StellarSdk.Keypair,
+): Promise<StationKeyIssuance> {
+  const stationKeypair = generateNewKeypair();
+  const certificate = await createRotationCertificate(signingKeypair, stationKeypair);
+  return {
+    stationId,
+    generation,
+    publicKey: stationKeypair.publicKey(),
+    issuedAt: certificate.timestamp,
+    certificate,
+  };
+}

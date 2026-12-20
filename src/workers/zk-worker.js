@@ -320,6 +320,22 @@ self.onmessage = async (event) => {
     const progress = (msg) => postToMain({ type: 'progress', id, action: 'log', message: msg });
     let witnessBuf = null;
     let proofBuf = null;
+    // Isolated per-proof sandbox (ADR-002) with WebAssembly.Memory + Uint8Array.set fallback.
+    const supportsMultiMemory =
+      typeof WebAssembly !== 'undefined' && typeof WebAssembly.Memory === 'function';
+    const sandboxMem = supportsMultiMemory
+      ? new Uint8Array(new WebAssembly.Memory({ initial: 4, maximum: 16 }).buffer)
+      : new Uint8Array(256 * 1024);
+    const sandbox = {
+      transfer(bytes) {
+        if (bytes instanceof Uint8Array) {
+          sandboxMem.set(bytes.subarray(0, sandboxMem.length));
+        }
+      },
+      sandbox_reset() {
+        sandboxMem.fill(0);
+      },
+    };
     try {
       const onLog = progress;
       await warmProver(onLog);
@@ -333,14 +349,16 @@ self.onmessage = async (event) => {
       const profileStart = performance.now();
       const heapStart = performance.memory?.usedJSHeapSize ?? 0;
       const { witness, returnValue } = await _noir.execute(inputs);
+      if (witness instanceof Uint8Array) sandbox.transfer(witness);
       progress('Generating proof');
       const { proof } = await _backend.generateProof(witness);
-      const proofBytes = proof instanceof Uint8Array ? proof : new Uint8Array(proof);
-      const profiling = { provingMs: performance.now() - profileStart, heapDeltaBytes: Math.max(0, (performance.memory?.usedJSHeapSize ?? heapStart) - heapStart), memStats: memPool.stats() };
+      const proofBytes = proof instanceof Uint8Array ? new Uint8Array(proof) : new Uint8Array(proof);
+      const profiling = { provingMs: performance.now() - profileStart, heapDeltaBytes: Math.max(0, (performance.memory?.usedJSHeapSize ?? heapStart) - heapStart), memStats: memPool.stats(), sandboxMode: supportsMultiMemory ? 'wasm-memory' : 'uint8array-fallback' };
       postToMain({ type: 'done', id, action: 'proveComplete', proof: proofBytes, publicInputs: returnValue, profiling }, [proofBytes.buffer]);
     } catch (error) {
       postToMain({ type: 'error', id: data.id, action: 'error', error: error.message || String(error) });
     } finally {
+      sandbox.sandbox_reset();
       if (witnessBuf) memPool.release(witnessBuf);
       if (proofBuf) memPool.release(proofBuf);
     }

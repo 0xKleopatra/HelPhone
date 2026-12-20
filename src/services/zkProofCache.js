@@ -27,6 +27,25 @@ export class ZkProofCache {
     return `${this.namespace}:${input}`;
   }
 
+  credentialKey(credentialId, epoch) {
+    return `${credentialId}@epoch:${epoch}`;
+  }
+
+  getForCredential(credentialId, epoch) {
+    return this.get(this.credentialKey(credentialId, epoch));
+  }
+
+  setForCredential(credentialId, epoch, value, metadata = {}) {
+    return this.set(this.credentialKey(credentialId, epoch), value, { ...metadata, credentialId, epoch });
+  }
+
+  invalidateEpoch(epoch) {
+    const suffix = `@epoch:${epoch}`;
+    for (const key of this.#keys()) {
+      if (key.endsWith(suffix)) this.#delete(key);
+    }
+  }
+
   get(input) {
     const key = this.key(input);
     const record = this.#read(key);

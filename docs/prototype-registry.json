@@ -21,17 +21,11 @@
   },
   "src/lib/bleRelay.ts": {
     "state": "wired",
-    "note": "Wired by #1041 (closes #897): BLE proximity relay in pages/Help.jsx"
-  },
-  "src/lib/bleStoreForward.ts": {
-    "state": "prototype-only",
-    "issue": "#1120",
-    "note": "BLE store-and-forward; integration tracked by #1120 (BLE ingress into the sync path)"
+    "note": "BLE beacon framing/verify gate used by BLE store-forward ingress (issue #1120 / ADR-022)."
   },
   "src/lib/buildManifestIntegrity.js": {
-    "state": "prototype-only",
-    "issue": "#1112",
-    "note": "Build-manifest integrity; integration tracked by #1112 (production build gate)"
+    "state": "wired",
+    "note": "Wired into scripts/verify-manifest.mjs and server/middleware/http2Push.ts manifest load gate (issue #1112)"
   },
   "src/lib/comboboxStore.ts": {
     "state": "deprecated",
@@ -140,9 +134,8 @@
     "note": "Wired by #1024 (closes #922-#924): session generation ledger in lib/sessionGenerations.ts"
   },
   "src/lib/soroban-state-mgmt.ts": {
-    "state": "prototype-only",
-    "issue": "#1109",
-    "note": "State-bloat economics; integration tracked by #1109 (snapshot exporter)"
+    "state": "wired",
+    "note": "Cost summary used by snapshot exporter and rent renewal; surfaced in TreasuryPanel"
   },
   "src/lib/subscriptions.ts": {
     "state": "deprecated",
@@ -160,14 +153,8 @@
     "note": "Wired by #1020 (closes #957): differential-privacy redactor in lib/telemetry.ts and telemetryWorkerClient.ts"
   },
   "src/lib/txBatcher.ts": {
-    "state": "prototype-only",
-    "issue": "#1118",
-    "note": "Soroban tx batcher; integration tracked by #1118 (storage budget before submission)"
-  },
-  "src/lib/vkManifest.js": {
-    "state": "prototype-only",
-    "issue": "#1070",
-    "note": "Signed VK manifest; used only by scripts/vk-rotate.mjs tooling. App-side verification tracked by #1070"
+    "state": "wired",
+    "note": "Wired into Soroban submission budget enforcement (issue #1118)."
   },
   "src/lib/webrtc.ts": {
     "state": "prototype-only",
@@ -184,7 +171,15 @@
     "note": "Wired by #1002 (closes #984): index-usage optimizer in db/maintenance"
   },
   "server/db/partitioning.js": {
+    "state": "prototype-only",
+    "note": "No production import; integration pending"
+  },
+  "src/lib/bleStoreForward.ts": {
     "state": "wired",
-    "note": "Wired by #1017 (closes #999): hold-aware partition eviction in db/partitionEviction.js"
+    "note": "Wired as BLE ingress adapter into sync path behind verify-before-forward gate (issue #1120)."
+  },
+  "src/lib/hydrationStore.js": {
+    "state": "wired",
+    "note": "Wired into resumable CRDT boot via incident map hydration (issue #1119)."
   }
 }

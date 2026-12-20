@@ -14,7 +14,7 @@ import {
   getAppliedMigrations,
   isLiveDatabase,
   runMigrations,
-} from '../server/db/migrator.js'
+} from '../server/db/migrator.ts'
 
 /**
  * A fake Postgres runner that behaves like a real client minus the network:

@@ -17,6 +17,7 @@ import {
   StrKey,
 } from "@stellar/stellar-sdk";
 import { parseEndpointList } from "./networkEstimator";
+import { createNetworkTransport } from "../services/networkTransport";
 import { currentOrigin, resolveEndpoint } from "./endpointDefaults";
 import { initRpcHealth, reportRpcFailure } from "./rpcHealth";
 import { toAssetRow, toAmount, classifyOracleError, ORACLE_ERROR_MESSAGES } from "./treasury";
@@ -31,6 +32,8 @@ import {
   buildSorobanTransaction,
   summarizeFootprint,
 } from "./footprint";
+import { createTxBatcher, SorobanBudgetExceededError } from "./txBatcher";
+import { estimateSorobanStorageBudget } from "../services/sorobanStorageBudget.js";
 import { verificationWindow } from "./ringBuffer";
 import { isEncryptedEnvelope } from "./crypto";
 import { validateZone } from "./privacy";
@@ -887,13 +890,29 @@ export function subscribeToContractEvents(onEvent) {
     }
   };
 
+  let activeTransport = null;
+  try {
+    activeTransport = createNetworkTransport({
+      endpoints: { sse: EVENTS_URL },
+      onMessage: (msg) => deliver(msg),
+    });
+    activeTransport.start?.();
+  } catch {
+    activeTransport = null;
+  }
   connectWebSocket();
   return () => {
     stopped = true;
+    activeTransport?.stop?.();
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     es?.close();
     ws?.close(1000, "Unsubscribed");
   };
+}
+
+/** Expose transport metrics (reconnectGapsMs, fallbacks, failures, migrationsSurvived) (#1046). */
+export function getContractTransportMetrics(transport) {
+  return transport?.getMetrics?.() ?? null;
 }
 
 export async function getWalletBalances(address) {
@@ -1296,32 +1315,66 @@ export async function createRequest(
   const account = await server.getAccount(signerAddress);
   const payloadHex = encodeEncryptedPayload(encryptedPayload);
   const priorityIndex = PRIORITY_LEVELS.indexOf(options.priority);
+  const op = Operation.invokeContractFunction({
+    contract: CONTRACT_ID,
+    function: "create_request",
+    args: [
+      scv(requester, { type: "address" }),
+      scv(encodeCoord(lat, "lat"), { type: "i32" }),
+      scv(encodeCoord(lng, "lng"), { type: "i32" }),
+      scv(emergencyType, { type: "string" }),
+      scv(Buffer.from(payloadHex, "hex"), { type: "bytes" }),
+    ],
+  });
+
+  const storageEntries = [{
+    key: "create_request",
+    bytes: payloadHex.length / 2,
+    reads: 1,
+    writes: 2,
+    ttlLedgers: 120,
+    persistent: true,
+  }];
+  const budget = estimateSorobanStorageBudget(storageEntries);
+  const maxFeeBudget = Number(import.meta.env?.VITE_SOROBAN_MAX_FEE_BUDGET || 0);
+  if (maxFeeBudget > 0 && budget.transactionFee > maxFeeBudget) {
+    throw new SorobanBudgetExceededError(budget.transactionFee, maxFeeBudget);
+  }
   const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
+    fee: String(Math.max(Number(BASE_FEE), budget.transactionFee)),
     networkPassphrase: NETWORK,
   })
-    .addOperation(
-      Operation.invokeContractFunction({
-        contract: CONTRACT_ID,
-        function: "create_request",
-        args: [
-          scv(requester, { type: "address" }),
-          scv(encodeCoord(lat, "lat"), { type: "i32" }),
-          scv(encodeCoord(lng, "lng"), { type: "i32" }),
-          scv(emergencyType, { type: "string" }),
-          scv(Buffer.from(payloadHex, "hex"), { type: "bytes" }),
-        ],
-      }),
-    )
+    .addOperation(op)
     .setTimeout(30)
     .build();
 
-  const result = await sendWrite(tx, wallet, "create_request");
+  let result;
+  try {
+    result = await sendWrite(tx, wallet, "create_request");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/resource|budget|fee|limit/i.test(msg)) {
+      throw new Error(`Transaction exceeds Soroban storage/fee budget (estimated fee: ${budget.transactionFee} stroops). ${msg}`);
+    }
+    throw err;
+  }
   const retval = scValToNative(result.returnValue);
+  try {
+    if (typeof window !== "undefined" && (window as any).__telemetry?.recordEvent) {
+      (window as any).__telemetry.recordEvent("soroban.tx_budget", {
+        function: "create_request",
+        contractId: CONTRACT_ID,
+        estimatedFee: budget.transactionFee,
+        writeBytes: budget.writeBytes,
+        entries: budget.entries,
+      });
+    }
+  } catch {}
   return {
     requestId: safeToNumber(retval),
     hash: result.hash,
     priority: priorityIndex >= 0 ? options.priority : "Medium",
+    estimatedFee: budget.transactionFee,
   };
 }
 
@@ -1337,8 +1390,13 @@ export async function acceptRequest(
   if (!signerAddress) throw new Error("Wallet address is not available yet");
   await ensureAccountFunded(signerAddress);
   const account = await server.getAccount(signerAddress);
+  const budget = estimateSorobanStorageBudget([{ key: "accept_request", bytes: 128, reads: 2, writes: 2, ttlLedgers: 120, persistent: true }]);
+  const maxFeeBudget = Number(import.meta.env?.VITE_SOROBAN_MAX_FEE_BUDGET || 0);
+  if (maxFeeBudget > 0 && budget.transactionFee > maxFeeBudget) {
+    throw new SorobanBudgetExceededError(budget.transactionFee, maxFeeBudget);
+  }
   const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
+    fee: String(Math.max(Number(BASE_FEE), budget.transactionFee)),
     networkPassphrase: NETWORK,
   })
     .addOperation(
@@ -1357,9 +1415,23 @@ export async function acceptRequest(
     .setTimeout(30)
     .build();
 
-  const result = await sendWrite(tx, wallet, "accept_request");
+  let result;
+  try {
+    result = await sendWrite(tx, wallet, "accept_request");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/resource|budget|fee|limit/i.test(msg)) {
+      throw new Error(`Transaction exceeds Soroban storage/fee budget (estimated fee: ${budget.transactionFee} stroops). ${msg}`);
+    }
+    throw err;
+  }
   const retval = scValToNative(result.returnValue);
-  return { index: safeToNumber(retval), hash: result.hash };
+  try {
+    if (typeof window !== "undefined" && (window as any).__telemetry?.recordEvent) {
+      (window as any).__telemetry.recordEvent("soroban.tx_budget", { function: "accept_request", contractId: CONTRACT_ID, estimatedFee: budget.transactionFee, writeBytes: budget.writeBytes, entries: budget.entries });
+    }
+  } catch {}
+  return { index: safeToNumber(retval), hash: result.hash, estimatedFee: budget.transactionFee };
 }
 
 export async function markArrived(responder, requestId, wallet) {

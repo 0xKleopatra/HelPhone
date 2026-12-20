@@ -1316,5 +1316,35 @@ impl HelPhoneDao {
     }
 }
 
+/// Minimum ledger until which historical balance checkpoints must be retained (#1053):
+/// `vote_close_ledger + timelock_ledgers + safety_margin_ledgers`.
+pub fn min_checkpoint_retention_ledger(
+    vote_close_ledger: u32,
+    timelock_ledgers: u32,
+    safety_margin_ledgers: u32,
+) -> u32 {
+    vote_close_ledger
+        .saturating_add(timelock_ledgers)
+        .saturating_add(safety_margin_ledgers)
+}
+
+/// Fails closed when attempting to prune checkpoints inside the vote + timelock retention window.
+pub fn validate_checkpoint_retention(
+    vote_close_ledger: u32,
+    timelock_ledgers: u32,
+    safety_margin_ledgers: u32,
+    prune_ledger: u32,
+) -> Result<(), DaoError> {
+    let required_until = min_checkpoint_retention_ledger(
+        vote_close_ledger,
+        timelock_ledgers,
+        safety_margin_ledgers,
+    );
+    if prune_ledger < required_until {
+        return Err(DaoError::InvalidProposal);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod test;

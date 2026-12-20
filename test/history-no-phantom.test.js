@@ -13,9 +13,9 @@ import {
   setMockAsOfLsn,
   getHistoryConn,
   getPool,
-} from '../server/db/connection.js';
-import { runMaintenance, __resetMaintenanceState } from '../server/db/maintenance.js';
-import { runMigrations } from '../server/db/migrator.js';
+} from '../server/db/connection.ts';
+import { runMaintenance, __resetMaintenanceState } from '../server/db/maintenance.ts';
+import { runMigrations } from '../server/db/migrator.ts';
 
 describe('Lag-Tolerant History & Replication Routing (ISP-065)', () => {
   let app;

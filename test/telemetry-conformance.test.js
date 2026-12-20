@@ -24,6 +24,9 @@ import {
   verifyFrame,
 } from "../src/lib/telemetryFrame.js";
 import {
+  SCHEMA_VERSION_V2,
+} from "../src/schemas/telemetry_generated.js";
+import {
   createFrameEncoder,
   TELEMETRY_BUDGETS,
   verifyIngest,
@@ -296,5 +299,58 @@ describe("06 · round-trip and summary (10)", () => {
       tsSec: 12,
       version: SCHEMA_VERSION,
     });
+  });
+});
+
+// ── Schema v2 backward-compatibility (#1069) ──────────────────────────────
+//
+// SCHEMA_VERSION_V2 (= 2) marks the first append-only field evolution.
+// New optional fields may be added to TrackedObject and Frame without
+// breaking v1 readers — they simply skip unknown vtable slots.
+//
+// These tests verify:
+//   1. The v2 constant is defined and greater than v1.
+//   2. Existing v1 frames still decode correctly (no regression).
+//   3. A frame tagged with version 2 is rejected by the current v1
+//      verifyFrame guard, confirming the reader must be upgraded before
+//      accepting v2 frames.
+//   4. Mixed v1/v2 stream: v1 frames pass, v2 frames are counted as
+//      drops — not silent corruptions.
+describe("50 · schema v2 backward-compatibility (#1069)", () => {
+  it("50a. SCHEMA_VERSION_V2 is 2 and greater than v1", () => {
+    expect(SCHEMA_VERSION_V2).toBe(2);
+    expect(SCHEMA_VERSION_V2).toBeGreaterThan(SCHEMA_VERSION);
+  });
+
+  it("50b. v1 frames decode identically before and after the v2 export", () => {
+    const v1Frame = encodeTelemetryFrame(samples(3), { tsSec: 1, seq: 1, version: SCHEMA_VERSION });
+    expect(verifyFrame(v1Frame).ok).toBe(true);
+    const objs = readTelemetryObjects(v1Frame);
+    expect(objs).toHaveLength(3);
+    expect(objs[0].lat).toBeCloseTo(6.5244, 3);
+  });
+
+  it("50c. a frame tagged with version 2 is rejected by the v1 verifyFrame guard", () => {
+    const v2Frame = encodeTelemetryFrame(samples(2), { version: SCHEMA_VERSION_V2 });
+    const result = verifyFrame(v2Frame);
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/version/i);
+  });
+
+  it("50d. mixed v1/v2 stream: v1 frames pass, v2 frames are counted as drops not corruptions", () => {
+    const frames = [
+      encodeTelemetryFrame(samples(2), { version: SCHEMA_VERSION }),
+      encodeTelemetryFrame(samples(2), { version: SCHEMA_VERSION_V2 }),
+      encodeTelemetryFrame(samples(2), { version: SCHEMA_VERSION }),
+    ];
+    let passed = 0;
+    let dropped = 0;
+    for (const frame of frames) {
+      const r = verifyFrame(frame);
+      if (r.ok) passed++;
+      else dropped++;
+    }
+    expect(passed).toBe(2);
+    expect(dropped).toBe(1);
   });
 });

@@ -1,68 +1,165 @@
-/**
- * Contract event bridge (#1076: moved out of server/index.js).
- *
- * Issue #177: the frontend used to poll the contract directly on a timer (one
- * RPC round-trip per connected browser, every few seconds). Instead, this
- * server polls Soroban RPC's getEvents ONCE on an interval — no true push
- * exists at the Soroban RPC layer, so this is the honest mechanism — and
- * re-broadcasts new events through `realtime.ts`. That turns N client-side
- * polls into 1 server-side poll + fan-out.
- */
+import { ZeroDowntimeDeployManager } from '../lib/zeroDowntimeDeploy.js'
+import { startIndexer, getLastIndexedLedger } from '../indexer/daemon.ts'
+import { startBackfillScheduler, type BackfillFetcher } from '../indexer/backfill.ts'
+import { RentRenewer } from '../indexer/rentRenewer.ts'
+import { observeLink } from '../middleware/metrics.js'
 
-import { rpc } from '@stellar/stellar-sdk'
-import { observeDuration } from '../middleware/metrics.js'
-import { broadcast } from './realtime.ts'
+export interface IndexerBootstrapConfig {
+  rpcUrl: string
+  networkPassphrase: string
+  contractId: string
+  pollIntervalMs?: number
+  backfillIntervalMs?: number
+  renewalIntervalMs?: number
+  renewalContractIds?: string[]
+  rentSourceKeypair?: unknown
+  rentEnvelopeMaxStroops?: number
+  dbPool: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }
+  pgLockClient?: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }
+  backfillFetcher?: BackfillFetcher
+}
 
-export const CONTRACT_ID = process.env.HELPHONE_CONTRACT_ID || 'CDP5XZ7UYCGSQBYRDYM2OEAUQJULBZPULSQXK7LGNAJTRXRG3VHZLSHY'
-export const RPC_URL = process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org'
-const EVENT_POLL_MS = Number(process.env.EVENT_POLL_MS || 2000)
+export interface IndexerBootstrapStatus {
+  leader: boolean
+  startedAt: number | null
+  lastIndexedLedger: number
+  lastLagSeconds: number | null
+  renewalSuspended: boolean
+  renewalLastRunAt: number | null
+  renewalSpentStroops: number
+}
 
-// Topics published by contract/contracts/helphone-contract/src/lib.rs.
-const REQUEST_LIFECYCLE_TOPICS = new Set(['RqCreated', 'RqAcptd', 'LocUpd', 'Arrived', 'Resolved', 'Cancelled'])
+const status: IndexerBootstrapStatus = {
+  leader: false,
+  startedAt: null,
+  lastIndexedLedger: 0,
+  lastLagSeconds: null,
+  renewalSuspended: false,
+  renewalLastRunAt: null,
+  renewalSpentStroops: 0,
+}
 
-const rpcServer = new rpc.Server(RPC_URL, { allowHttp: RPC_URL.startsWith('http://') })
-let eventCursor: number | null = null // Soroban RPC pagination cursor; null until the first poll seeds it
+let stopFns: Array<() => void | Promise<void>> = []
+let running = false
 
-function decodeTopicSymbol(topicScVal: any): string | null {
+export function getIndexerBootstrapStatus(): IndexerBootstrapStatus {
+  return { ...status }
+}
+
+export function resetIndexerBootstrapStatusForTests(): void {
+  status.leader = false
+  status.startedAt = null
+  status.lastIndexedLedger = 0
+  status.lastLagSeconds = null
+  status.renewalSuspended = false
+  status.renewalLastRunAt = null
+  status.renewalSpentStroops = 0
+  stopFns = []
+  running = false
+}
+
+async function recordLag(dbPool: IndexerBootstrapConfig['dbPool']): Promise<void> {
   try {
-    return topicScVal?.sym?.() ? topicScVal.sym().toString() : null
+    const last = await getLastIndexedLedger(dbPool)
+    status.lastIndexedLedger = last
   } catch {
-    return null
+    // best-effort; lag still reported from indexer observations
   }
 }
 
-async function seedCursor(): Promise<number> {
-  const latest = await rpcServer.getLatestLedger()
-  // Soroban RPC only retains a bounded recent-event window; start a few
-  // ledgers back so events from just before boot are not missed.
-  return Math.max(1, latest.sequence - 100)
-}
+export async function startIndexerBootstrap(config: IndexerBootstrapConfig): Promise<IndexerBootstrapStatus> {
+  if (running) return getIndexerBootstrapStatus()
+  running = true
+  status.startedAt = Date.now()
 
-export async function pollContractEvents(): Promise<void> {
-  const startedAt = process.hrtime.bigint()
-  try {
-    if (eventCursor === null) eventCursor = await seedCursor()
-    const res = await rpcServer.getEvents({
-      startLedger: eventCursor,
-      filters: [{ type: 'contract', contractIds: [CONTRACT_ID] }],
-      limit: 100,
+  const manager = new ZeroDowntimeDeployManager()
+  const lockClient = config.pgLockClient ?? (config.dbPool as any)
+  status.leader = await manager.tryAcquireIndexerLeadership(lockClient)
+  if (!status.leader) {
+    running = false
+    return getIndexerBootstrapStatus()
+  }
+
+  const pollIntervalMs = config.pollIntervalMs ?? 15_000
+  const abort = new AbortController()
+  stopFns.push(() => abort.abort())
+
+  // Indexer daemon (leader-only). Runs until aborted.
+  void startIndexer({
+    rpcUrl: config.rpcUrl,
+    networkPassphrase: config.networkPassphrase,
+    contractId: config.contractId,
+    pollIntervalMs,
+    dbPool: config.dbPool,
+  } as any).catch((err) => {
+    if (!abort.signal.aborted) console.error('[bootstrap.indexer] daemon stopped', err)
+  })
+
+  // Gap-driven backfill scheduler.
+  if (config.backfillFetcher) {
+    const stopBackfill = startBackfillScheduler(config.dbPool as any, config.backfillFetcher, {
+      intervalMs: config.backfillIntervalMs ?? 30_000,
     })
-    for (const ev of res.events || []) {
-      const topic = decodeTopicSymbol(ev.topic?.[0])
-      if (topic && REQUEST_LIFECYCLE_TOPICS.has(topic)) broadcast({ topic, ledger: ev.ledger, id: ev.id })
-    }
-    if (typeof res.latestLedger === 'number') eventCursor = res.latestLedger + 1
-  } catch (err) {
-    // A single failed poll must not kill the loop or drop the cursor — just
-    // retry next tick. Logged so operators can notice sustained failure.
-    console.error('[events] poll failed:', (err as Error).message || err)
-  } finally {
-    observeDuration('helphone_soroban_rpc_duration_seconds', { operation: 'get_events' }, Number(process.hrtime.bigint() - startedAt) / 1e9)
+    stopFns.push(stopBackfill)
   }
+
+  // Rent renewal with cost-envelope suspension (HP-P018).
+  const renewer = new RentRenewer(config.rpcUrl, config.networkPassphrase)
+  const renewalIds = config.renewalContractIds ?? (config.contractId ? [config.contractId] : [])
+  const envelope = config.rentEnvelopeMaxStroops ?? 0
+  const renewalTimer = setInterval(async () => {
+    if (abort.signal.aborted) return
+    if (envelope > 0 && status.renewalSpentStroops >= envelope) {
+      status.renewalSuspended = true
+      console.warn('[bootstrap.indexer] rent renewal suspended: cost envelope exceeded', {
+        spentStroops: status.renewalSpentStroops,
+        envelopeStroops: envelope,
+      })
+      return
+    }
+    if (!config.rentSourceKeypair || renewalIds.length === 0) return
+    try {
+      const results = await renewer.scanAndRenewAll(renewalIds, config.rentSourceKeypair)
+      status.renewalLastRunAt = Date.now()
+      for (const r of results) {
+        if (r.renewed) status.renewalSpentStroops += 10_000 // fee charged in renewIfNeeded
+      }
+      status.renewalSuspended = envelope > 0 && status.renewalSpentStroops >= envelope
+    } catch (err) {
+      console.error('[bootstrap.indexer] rent renewal pass failed', err)
+    }
+  }, config.renewalIntervalMs ?? 60_000)
+  renewalTimer.unref?.()
+  stopFns.push(() => clearInterval(renewalTimer))
+
+  const lagTimer = setInterval(() => {
+    void recordLag(config.dbPool)
+    if (status.lastLagSeconds !== null) observeLink('indexer.lag', status.lastLagSeconds)
+  }, 15_000)
+  lagTimer.unref?.()
+  stopFns.push(() => clearInterval(lagTimer))
+
+  const onSigterm = async () => {
+    await stopIndexerBootstrap(manager, lockClient)
+  }
+  process.once('SIGTERM', onSigterm)
+  stopFns.push(() => process.off('SIGTERM', onSigterm))
+
+  return getIndexerBootstrapStatus()
 }
 
-/** Start polling; returns a stop function for the shutdown path. */
-export function startContractEventPoller(): () => void {
-  const timer = setInterval(pollContractEvents, EVENT_POLL_MS)
-  return () => clearInterval(timer)
+export async function stopIndexerBootstrap(
+  manager = new ZeroDowntimeDeployManager(),
+  lockClient?: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> },
+): Promise<void> {
+  if (!running && stopFns.length === 0) return
+  running = false
+  const fns = stopFns.splice(0, stopFns.length)
+  for (const fn of fns) {
+    try { await fn() } catch { /* best-effort stop */ }
+  }
+  if (status.leader && lockClient) {
+    try { await manager.releaseIndexerLeadership(lockClient) } catch { /* best-effort */ }
+  }
+  status.leader = false
 }

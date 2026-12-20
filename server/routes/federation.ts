@@ -13,6 +13,12 @@
 import { Router, type Request, type Response } from 'express'
 import { federationVersionNegotiationMiddleware } from '../middleware/apiVersion.ts'
 import {
+  candidateMode,
+  shouldUseWebSocketFallback,
+  type IceBenchmarkResult,
+} from '../../src/lib/webrtc.js'
+import { classifyProbeFailure, type ProbeFailureClass } from '../../src/lib/networkEstimator.js'
+import {
   createTrustBundle,
   verifyTrustBundle,
   signFederatedEnvelope,
@@ -72,6 +78,50 @@ export function resolveSheddingPolicy(localOverloaded: boolean, peerShedding: bo
     return { shedLocally: true, gossip: false, reason: 'peer_overload_honoured' }
   }
   return { shedLocally: false, gossip: false, reason: 'nominal' }
+}
+
+/**
+ * Select the federated transport for a peer by classifying ICE candidates
+ * before attempting a direct WebRTC federation channel.
+ *
+ * An instance behind a symmetric NAT (or any bearer that cannot gather a
+ * direct/srflx candidate) must not waste time retrying WebRTC before falling
+ * back to the WS relay. The ICE mode is classified with `webrtc.ts`, the
+ * NAT-unreachable case is published into the network estimator's
+ * `ipv6-nat64` failure bucket, and the decision is recorded in PII-free
+ * transport telemetry attributes by the caller.
+ */
+export function selectFederationTransport(
+  candidates: string[],
+  opts: { requireRelay?: boolean } = {},
+): {
+  transport: 'webrtc' | 'websocket'
+  iceModes: string[]
+  failureClass?: ProbeFailureClass
+} {
+  const iceModes = candidates.map((candidate) => candidateMode(candidate))
+  const hasRelay = iceModes.includes('relay')
+  const result: IceBenchmarkResult = {
+    candidates: [],
+    gatheringMs: 0,
+    success: candidates.length > 0,
+    hasRelay,
+    recommendedTransport:
+      hasRelay || iceModes.includes('srflx') ? 'webrtc' : 'websocket',
+  }
+  const useWebSocket = shouldUseWebSocketFallback(result, opts.requireRelay ?? false)
+  const transport = useWebSocket ? 'websocket' : 'webrtc'
+
+  let failureClass: ProbeFailureClass | undefined
+  if (useWebSocket) {
+    // A symmetric NAT / relay-only bearer is structurally unreachable for
+    // direct WebRTC, so it maps to the ipv6-nat64 failure bucket.
+    failureClass = classifyProbeFailure('https://peer.example', {
+      error: 'ENETUNREACH',
+    })
+  }
+
+  return { transport, iceModes, failureClass }
 }
 
 /** ADR-020 P0 messages are never shed across a federation boundary. */
