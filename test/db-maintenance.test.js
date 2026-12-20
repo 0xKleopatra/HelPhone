@@ -10,7 +10,7 @@ import {
 } from "../server/db/maintenance.ts";
 import { getMaintenanceConfig } from "../server/env.ts";
 import { shutdownPool } from "../server/db/connection.ts";
-import { runMaintenance as runMaintenanceJs } from "../server/db/maintenance.js";
+import { runMaintenance as runMaintenanceJs } from "../server/db/maintenance.ts";
 
 const cfg = (over = {}) => ({
   enabled: true,

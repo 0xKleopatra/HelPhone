@@ -1,6 +1,58 @@
 import { extractTrace, hopAttributes, hopContext, parseTraceparent } from "../lib/traceContext.js";
 import { attributionFor } from "./auditAttribution.js";
 
+// ── Exactly-once finalized audit rows (#1072) ─────────────────────────────
+//
+// A finalized audit row is keyed by (ledgerHash, checkpointSeq, eventId) so
+// that replaying from a checkpoint is idempotent — the same triple is simply
+// rejected by the sink's deduplication set.
+//
+// When a reorg orphans a checkpoint, one compensating row is emitted that
+// references the original row's id. The original is never deleted (append-only
+// ledger). Aid release is gated on `finalized` tier only; `pending` and
+// `closed` are blocked.
+
+/**
+ * Compose the idempotency key for a finalized audit row.
+ * The same (ledgerHash, checkpointSeq, eventId) triple always produces the
+ * same string, so replay never inserts a duplicate.
+ */
+export function checkpointKey({ ledgerHash, checkpointSeq, eventId }) {
+  if (!ledgerHash || checkpointSeq == null || !eventId)
+    throw new Error("checkpointKey requires ledgerHash, checkpointSeq, and eventId");
+  return `finalized:${ledgerHash}:${checkpointSeq}:${eventId}`;
+}
+
+/**
+ * Build a compensating row for an orphaned checkpoint.
+ * References the original row id; never deletes or mutates the original.
+ *
+ * @param {string} originalRowId  - id of the now-orphaned finalized row
+ * @param {{ ledger: number, ledgerHash: string, checkpointSeq: number }} ctx
+ * @returns {object} normalized audit row with type "checkpoint.orphaned"
+ */
+export function buildOrphanedCompensator(originalRowId, ctx) {
+  const observedAt = new Date().toISOString();
+  return normalizeContractEvent(
+    {
+      id: `orphaned:${ctx.ledgerHash}:${ctx.checkpointSeq}:${originalRowId}`,
+      ledger: ctx.ledger ?? null,
+      type: "checkpoint.orphaned",
+      topic: "checkpoint.orphaned",
+      payload: { originalRowId, ...ctx },
+    },
+    { source: "indexer", observedAt },
+  );
+}
+
+/**
+ * Returns true when the given finality tier permits aid release.
+ * Only `finalized` rows pass; `pending` and `closed` are blocked.
+ */
+export function canReleaseAid(tier) {
+  return tier === "finalized";
+}
+
 // Raw identifiers that must not survive into an attributed audit row (#926).
 const IDENTITY_KEYS = ["actor", "signer", "userId", "user", "sub", "deviceId", "device_id"];
 

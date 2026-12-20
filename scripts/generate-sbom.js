@@ -79,7 +79,7 @@ function generateCargoBOM(targetRoot = rootDir) {
     path.join(targetRoot, 'Cargo.toml'),
     path.join(targetRoot, 'contracts/aegis_vault/Cargo.toml'),
     path.join(targetRoot, 'contracts/maintainer_vault/Cargo.toml'),
-    path.join(targetRoot, 'contract/Cargo.toml'),
+    // ADR-029: contract/Cargo.toml is the retired legacy workspace; excluded from SBOM.
   ];
 
   for (const cargoPath of cargoTomlFiles) {

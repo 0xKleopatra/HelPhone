@@ -6,7 +6,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from '@simplewebauthn/server';
-import { getRedis } from '../lib/redis.js';
+import { getRedis } from '../lib/redis.ts';
 import { issueSession, revokeSession, verifySessionToken } from '../lib/session-store.js';
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;

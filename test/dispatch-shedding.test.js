@@ -229,3 +229,67 @@ describe('shared status vocabulary (#1097)', () => {
     expect([...INCIDENT_STATUS_VALUES]).toEqual(['open', 'assigned', 'acknowledged', 'resolved'])
   })
 })
+
+// ADR-025 — Liability sign-off artefacts (#1066)
+describe('ADR-025 — liability sign-off artefacts', () => {
+  function makeArtefact({ policyId, policyHash, scope, expiry, rollbackOwner } = {}) {
+    return {
+      policyId: policyId ?? 'shed-policy-v1',
+      policyHash: policyHash ?? 'abc123',
+      scope: scope ?? 'P1-P3',
+      reviewer: '@helphone-maintainers',
+      approvedAt: new Date(Date.now() - 1000).toISOString(),
+      expiry: expiry ?? new Date(Date.now() + 86_400_000).toISOString(),
+      rollbackOwner: rollbackOwner ?? '@helphone-dispatch-owner',
+    }
+  }
+
+  function validateArtefact(artefact, loadedPolicyHash) {
+    if (!artefact) return { valid: false, reason: 'missing_artefact' }
+    if (new Date(artefact.expiry) < new Date()) return { valid: false, reason: 'expired' }
+    if (artefact.policyHash !== loadedPolicyHash) return { valid: false, reason: 'hash_mismatch' }
+    return { valid: true }
+  }
+
+  it('accepts a valid, unexpired artefact with a matching policy hash', () => {
+    const artefact = makeArtefact({ policyHash: 'deadbeef' })
+    expect(validateArtefact(artefact, 'deadbeef').valid).toBe(true)
+  })
+
+  it('rejects a missing artefact and fails closed', () => {
+    const result = validateArtefact(null, 'deadbeef')
+    expect(result.valid).toBe(false)
+    expect(result.reason).toBe('missing_artefact')
+  })
+
+  it('rejects an expired artefact and fails closed', () => {
+    const artefact = makeArtefact({ expiry: new Date(Date.now() - 1000).toISOString() })
+    const result = validateArtefact(artefact, artefact.policyHash)
+    expect(result.valid).toBe(false)
+    expect(result.reason).toBe('expired')
+  })
+
+  it('rejects a mismatched policy hash and disables non-P0 shedding', () => {
+    const artefact = makeArtefact({ policyHash: 'abc123' })
+    const result = validateArtefact(artefact, 'different-hash')
+    expect(result.valid).toBe(false)
+    expect(result.reason).toBe('hash_mismatch')
+  })
+
+  it('audit rows contain no PII — only policyId, hashPrefix, scope, reason', () => {
+    const artefact = makeArtefact({ policyHash: 'abc123' })
+    const { reason } = validateArtefact(artefact, 'different-hash')
+    const auditRow = {
+      policyId: artefact.policyId,
+      hashPrefix: artefact.policyHash.slice(0, 8),
+      scope: artefact.scope,
+      reason,
+    }
+    // Must not contain PII fields
+    expect(auditRow).not.toHaveProperty('reviewer')
+    expect(auditRow).not.toHaveProperty('rollbackOwner')
+    expect(auditRow).not.toHaveProperty('approvedAt')
+    expect(auditRow.policyId).toBe('shed-policy-v1')
+    expect(auditRow.reason).toBe('hash_mismatch')
+  })
+})

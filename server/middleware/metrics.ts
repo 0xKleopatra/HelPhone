@@ -220,3 +220,51 @@ export function resetRequestMetrics(): void {
   requestCounts.clear()
   durations.clear()
 }
+
+// ── ADR-024 route/matrix cache metrics ───────────────────────────────────────
+// Counters are incremented by the route cache layer (src/lib/routeCache.ts)
+// and read here for Prometheus exposition (issues #1063, #1065).
+
+const cacheCounters = new Map<string, number>()
+
+/** Increment a named ADR-024 cache counter by delta (default 1). */
+export function incrementCacheCounter(
+  name: 'hit' | 'miss' | 'eviction' | 'quota_rejection' | 'stale_snapshot' | 'closure_invalidation',
+  labels: { tenant: string; endpoint: string },
+  delta = 1,
+): void {
+  const key = `${name}\u0000${labels.tenant}\u0000${labels.endpoint}`
+  cacheCounters.set(key, (cacheCounters.get(key) ?? 0) + delta)
+}
+
+export function cacheMetricFamilies(): MetricFamily[] {
+  const metricMeta: Record<string, string> = {
+    hit: 'Route cache hits (ADR-024).',
+    miss: 'Route cache misses (ADR-024).',
+    eviction: 'Route cache evictions (ADR-024).',
+    quota_rejection: 'Requests rejected by token-bucket quota (ADR-024).',
+    stale_snapshot: 'Cache entries discarded due to snapshot/policy version mismatch (ADR-024).',
+    closure_invalidation: 'Cache entries invalidated by a closure/maintenance overlay (ADR-024).',
+  }
+  const families = new Map<string, MetricFamily>()
+  for (const [key, value] of cacheCounters) {
+    const [name, tenant, endpoint] = key.split('\u0000')
+    const metricName = `helphone_route_cache_${name}_total`
+    let family = families.get(metricName)
+    if (!family) {
+      family = {
+        name: metricName,
+        help: metricMeta[name] ?? `Route cache ${name} counter.`,
+        type: 'counter',
+        samples: [],
+      }
+      families.set(metricName, family)
+    }
+    family.samples.push({ labels: { tenant, endpoint }, value })
+  }
+  return [...families.values()]
+}
+
+export function resetCacheMetrics(): void {
+  cacheCounters.clear()
+}

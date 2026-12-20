@@ -18,6 +18,14 @@ export const FILE_IDENTIFIER = "HPTL";
 export const MAX_OBJECTS_PER_FRAME = 1000;
 /** Bumped when the wire layout changes incompatibly. */
 export const SCHEMA_VERSION = 1;
+/**
+ * Schema version 2 introduces append-only field evolution:
+ * new optional fields may be added to TrackedObject and Frame without
+ * breaking v1 readers — they simply skip unknown vtable slots.
+ * A v2 frame with an unknown extra field must not corrupt v1 decoding.
+ * (#1069)
+ */
+export const SCHEMA_VERSION_V2 = 2;
 
 /** `Kind` enum from the schema. */
 export const Kind = Object.freeze({ Responder: 0, Requester: 1, Incident: 2 });
