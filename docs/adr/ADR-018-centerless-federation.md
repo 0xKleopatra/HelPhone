@@ -190,6 +190,10 @@ the same shedding policy (`both_overloaded_local_shed`) and neither gossips a
 feedback signal; with one node overloaded, the peer observes and honours
 `local_overload_gossip`.
 
+- Federation data model schema and conformance fixtures:
+  `config/federation-data-model.schema.json` and
+  `config/federation-conformance-fixtures.json` (expiry tracked: `2027-Q1`).
+
 ---
 
 ## Done-definition checklist

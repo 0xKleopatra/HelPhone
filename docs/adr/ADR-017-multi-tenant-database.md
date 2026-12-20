@@ -151,7 +151,8 @@ pattern, extended for `query()` bare calls) enforces the invariant in CI.
 ### Follow-up ADRs
 
 - ADR-018: Centerless Federation — the tenant model must align with the
-  federation node identity scheme.
+  federation node identity scheme (`config/federation-data-model.schema.json`,
+  expiry tracked: `2027-Q1`).
 
 ---
 
