@@ -16,8 +16,8 @@
     "note": "No production import; integration pending"
   },
   "src/lib/buildManifestIntegrity.js": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired into scripts/verify-manifest.mjs and server/middleware/http2Push.ts manifest load gate (issue #1112)"
   },
   "src/lib/comboboxStore.ts": {
     "state": "prototype-only",
