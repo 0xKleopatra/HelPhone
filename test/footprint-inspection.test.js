@@ -19,6 +19,7 @@ import {
   makeFootprintArgsKey,
   summarizeFootprint,
 } from '../src/lib/footprint'
+import { classifySorobanEntries } from '../src/lib/soroban-state-mgmt'
 
 const CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 7))
 const randomAddress = () => Keypair.random().publicKey()

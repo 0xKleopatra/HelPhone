@@ -25,7 +25,14 @@ describe('snapshot exporter', () => {
 
   it('writes a readable snapshot and manifest with no temporary files left', () => {
     expect(readdirSync(dir).sort()).toEqual(['snapshot-4242.json', 'snapshot-4242.manifest'])
-    expect(loadLatestSnapshot(dir)).toEqual(snapshot)
+    const loaded = loadLatestSnapshot(dir)
+    expect(loaded.entries).toEqual(snapshot.entries)
+    expect(loaded.metadata.costSummary.totalEntries).toBe(1)
+    expect(loaded.metadata.costSummary.entries[0].key).toBe('ADMIN')
+    expect(loaded.metadata.costSummary.entries[0].renewable).toBe(true)
+    const manifest = JSON.parse(readFileSync(join(dir, 'snapshot-4242.manifest'), 'utf-8'))
+    expect(manifest.costSummary.totalEntries).toBe(1)
+    expect(manifest.costSummary.entries[0]).not.toHaveProperty('val')
     expect(verifySnapshot(dir)).toEqual({ valid: true, file: 'snapshot-4242.json' })
   })
 

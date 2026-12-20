@@ -96,8 +96,8 @@
     "note": "No production import; integration pending"
   },
   "src/lib/soroban-state-mgmt.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Cost summary used by snapshot exporter and rent renewal; surfaced in TreasuryPanel"
   },
   "src/lib/subscriptions.ts": {
     "state": "prototype-only",
