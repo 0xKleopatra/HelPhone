@@ -14,6 +14,12 @@ import { detectPriority, priorityForMessage, tierForMessage } from '../server/mi
 import { loadDispatchConfig, DEFAULT_DISPATCH_CONFIG } from '../server/lib/dispatchConfig.js'
 import { createDispatchRouters, createMemoryDispatchStore } from '../server/routes/dispatch.js'
 import { latestDispatchShed, clearDispatchShed } from '../server/indexer/auditStreamer.js'
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as dispatchSchema from '../src/schemas/dispatch.ts'
+import { DispatchConfigError } from '../server/lib/dispatchConfig.js'
+import { dispatchDiagnostics } from '../server/bootstrap/routes.ts'
 
 const now = () => Date.now()
 

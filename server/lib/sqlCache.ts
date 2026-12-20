@@ -201,10 +201,13 @@ export class RedisNamespacedCache {
   private hits = 0
   private misses = 0
 
-  constructor(
-    private readonly redis: RedisCacheClient,
-    private readonly options: { prefix?: string; ttlSeconds?: number } = {},
-  ) {}
+  private readonly redis: RedisCacheClient
+  private readonly options: { prefix?: string; ttlSeconds?: number }
+
+  constructor(redis: RedisCacheClient, options: { prefix?: string; ttlSeconds?: number } = {}) {
+    this.redis = redis
+    this.options = options
+  }
 
   private versionKey(entity: string): string {
     return `${this.options.prefix ?? 'domain-cache:'}version:${entity}`

@@ -10,7 +10,7 @@
  * against the originating instance's CURRENT trust bundle (signature, freshness,
  * rotation counter and revocations) on every receive.
  */
-import { Router, Request, Response } from 'express'
+import { Router, type Request, type Response } from 'express'
 import { federationVersionNegotiationMiddleware } from '../middleware/apiVersion.ts'
 import {
   candidateMode,

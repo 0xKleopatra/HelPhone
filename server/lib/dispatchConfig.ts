@@ -3,14 +3,26 @@
  *
  * The ADR-020 queue bounds and overload behaviour are public feature config in
  * `public/config.json` so operators can tune them without a redeploy of code.
- * Defaults mirror the ADR-020 Option B table and are applied when a key is
- * missing or malformed. Environment variables override the file for drills.
+ *
+ * #1077: the queue bounds and memory budget are validated by the shared schema
+ * in `src/schemas/dispatch.ts`, the same module the client-side queue uses.
+ * A bound that is present but invalid throws `DispatchConfigError` and fails
+ * boot; an absent key keeps its ADR-020 default. The remaining operational
+ * knobs (retry-after, polling, wallet back-off) keep their lenient defaults.
+ * Environment variables override the file for drills.
  */
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import type { DispatchQueueBounds } from '../../src/lib/dispatchQueue.ts'
-import { DEFAULT_DISPATCH_BOUNDS, DEFAULT_MEMORY_BUDGET_ITEMS } from '../../src/lib/dispatchQueue.ts'
+import {
+  DEFAULT_DISPATCH_BOUNDS,
+  DEFAULT_MEMORY_BUDGET_ITEMS,
+  DispatchConfigError,
+  resolveDispatchQueueConfigFromDocument,
+  type DispatchQueueBounds,
+} from '../../src/schemas/dispatch.ts'
+
+export { DispatchConfigError }
 
 export interface DispatchConfig {
   bounds: DispatchQueueBounds
@@ -53,9 +65,26 @@ function positiveInt(value: unknown, fallback: number): number {
 // used here. A missing file simply falls back to the ADR-020 defaults.
 const defaultConfigPath = resolve(process.cwd(), 'public/config.json')
 
+function readConfigDocument(configPath: string): unknown {
+  let text: string
+  try {
+    text = readFileSync(configPath, 'utf8')
+  } catch (err) {
+    // No config file (e.g. an API-only deployment): ADR-020 defaults apply.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw err
+  }
+  try {
+    return JSON.parse(text)
+  } catch (err) {
+    throw new DispatchConfigError(configPath, [{ path: '', message: `is not valid JSON (${(err as Error).message})` }])
+  }
+}
+
 /**
  * Load the `dispatch` block from public/config.json, merging it over defaults.
- * A missing/unreadable file is never fatal — the ADR-020 defaults apply.
+ * A missing file falls back to the ADR-020 defaults. Malformed JSON or an
+ * invalid bound throws `DispatchConfigError` so boot fails loudly.
  */
 export function loadDispatchConfig(configPath: string = defaultConfigPath): DispatchConfig {
   const config: DispatchConfig = {
@@ -66,26 +95,13 @@ export function loadDispatchConfig(configPath: string = defaultConfigPath): Disp
     wallet: { ...DEFAULT_DISPATCH_CONFIG.wallet },
   }
 
-  let raw: Record<string, unknown> = {}
-  try {
-    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
-    const section = parsed?.dispatch
-    if (section && typeof section === 'object') raw = section as Record<string, unknown>
-  } catch {
-    // Config is best-effort; ADR-020 defaults keep the server safe.
-  }
+  const document = readConfigDocument(configPath)
+  const queue = resolveDispatchQueueConfigFromDocument(document, configPath)
+  config.bounds = queue.bounds
+  config.memoryBudgetItems = queue.memoryBudgetItems
 
-  const bounds = raw.bounds && typeof raw.bounds === 'object' ? (raw.bounds as Record<string, unknown>) : {}
-  config.bounds = {
-    critical: positiveInt(bounds.critical, config.bounds.critical),
-    high: positiveInt(bounds.high, config.bounds.high),
-    normal: positiveInt(bounds.normal, config.bounds.normal),
-    low: positiveInt(bounds.low, config.bounds.low),
-  }
-  // P0 is never bounded, regardless of config.
-  config.bounds.critical = Number.POSITIVE_INFINITY
-
-  config.memoryBudgetItems = positiveInt(raw.memoryBudgetItems, config.memoryBudgetItems)
+  const section = (document as Record<string, unknown>).dispatch
+  const raw = section && typeof section === 'object' ? (section as Record<string, unknown>) : {}
   config.overloadedRetryAfterSeconds = positiveInt(raw.overloadedRetryAfterSeconds, config.overloadedRetryAfterSeconds)
   config.pollingIntervalMs = positiveInt(raw.pollingIntervalMs, config.pollingIntervalMs)
 
@@ -101,7 +117,11 @@ export function loadDispatchConfig(configPath: string = defaultConfigPath): Disp
 
   // Environment overrides support chaos drills without editing checked-in config.
   if (process.env.DISPATCH_MEMORY_BUDGET) {
-    config.memoryBudgetItems = positiveInt(Number(process.env.DISPATCH_MEMORY_BUDGET), config.memoryBudgetItems)
+    const budget = Number(process.env.DISPATCH_MEMORY_BUDGET)
+    if (!Number.isInteger(budget) || budget <= 0) {
+      throw new DispatchConfigError('DISPATCH_MEMORY_BUDGET', [{ path: 'DISPATCH_MEMORY_BUDGET', message: 'must be a positive integer' }])
+    }
+    config.memoryBudgetItems = budget
   }
   if (process.env.DISPATCH_OVERLOAD_RETRY_AFTER_SECONDS) {
     config.overloadedRetryAfterSeconds = positiveInt(

@@ -9,7 +9,7 @@
  *  - Reconciliation checkpoints with idempotent merges
  */
 
-import { VectorClock, LwwOperation } from './crdt'
+import { type VectorClock, type LwwOperation } from './crdt'
 
 export interface CausalEdge {
   source: string

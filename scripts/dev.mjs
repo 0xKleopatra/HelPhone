@@ -45,7 +45,7 @@ function shutdown(code = 0) {
 process.on('SIGINT', () => shutdown(0))
 process.on('SIGTERM', () => shutdown(0))
 
-run('prover', 'node', ['server/index.js'], {
+run('prover', 'node', ['--experimental-strip-types', 'server/index.ts'], {
   PORT: process.env.ZK_PROVER_PORT || '3001',
 })
 run('vite', 'vite', ['--host', '127.0.0.1'], {

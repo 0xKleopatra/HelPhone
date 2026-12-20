@@ -1,15 +1,23 @@
 {
   "src/lib/a11yMotion.js": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1122 (closes #1102): reduced-motion manager in App.tsx and hooks/useReducedMotion.js"
   },
   "src/lib/ariaManager.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "deprecated",
+    "removeAfter": "2027-03-31",
+    "issue": "#1075",
+    "note": "Not imported: #1103 was closed without wiring this module. Revive by reopening #1103 before the removal date"
   },
   "src/lib/assetManager.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1020 (closes #954): tiered AssetManager in service-worker.js Workbox quota handling"
+  },
+  "src/lib/audioAlert.ts": {
+    "state": "deprecated",
+    "removeAfter": "2027-03-31",
+    "issue": "#1075",
+    "note": "Superseded by src/lib/field/audioAlert (used by useHardwareSOS, useNfcCheckIn and radio/radioBridge)"
   },
   "src/lib/bleRelay.ts": {
     "state": "wired",
@@ -20,96 +28,129 @@
     "note": "Wired into scripts/verify-manifest.mjs and server/middleware/http2Push.ts manifest load gate (issue #1112)"
   },
   "src/lib/comboboxStore.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "deprecated",
+    "removeAfter": "2027-03-31",
+    "issue": "#1075",
+    "note": "Not imported: #1104 was closed without wiring this module into useLocationSearch. Revive by reopening #1104 before the removal date"
   },
   "src/lib/crdtAdvanced.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1020 (closes #955): lattice reconciliation in server/routes/sync.ts"
   },
   "src/lib/dispatchQueue.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1020 (closes #956): aging dispatch queue in server/routes/dispatch.ts and middleware/dispatchPriority.ts"
   },
   "src/lib/env.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "deprecated",
+    "removeAfter": "2027-03-31",
+    "issue": "#1075",
+    "note": "Unused client env validator (pulls zod into the client if imported); no integration issue"
   },
   "src/lib/etaEstimate.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1037 (closes #883): ETA ranges in components/EtaLabel.tsx, lib/calibration.ts and pages/Help.jsx"
   },
   "src/lib/field/statusCodes.js": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1097",
+    "note": "Append-only 2-letter radio wire codec over field/statusVocabulary.js, kept by #1097; no radio-frame consumer yet (maintainer decision: wire or deprecate)"
   },
   "src/lib/focusTrap.js": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "deprecated",
+    "removeAfter": "2027-03-31",
+    "issue": "#1075",
+    "note": "Superseded by src/hooks/useFocusTrap.ts (ADR-027, #901)"
   },
   "src/lib/foldableScreen.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "deprecated",
+    "removeAfter": "2027-03-31",
+    "issue": "#1075",
+    "note": "Duplicate of src/lib/foldable.ts; #1095 marks it deprecated, to be removed after one release"
   },
   "src/lib/fontAssetSubsetting.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "deprecated",
+    "removeAfter": "2027-03-31",
+    "issue": "#1075",
+    "note": "Not imported: #962 wired resource hints but not this module; no integration issue"
   },
   "src/lib/htmlSanitizer.ts": {
+    "state": "wired",
+    "note": "Wired by #1010 (closes #963): note sanitization in pages/Help.jsx, Kiosk.tsx and Ranking.tsx"
+  },
+  "src/lib/hydrationStore.js": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1119",
+    "note": "Resumable CRDT hydration; integration tracked by #1119"
   },
   "src/lib/keyBackup.ts": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1108",
+    "note": "Key backup; integration tracked by #1108 (recovery ceremony)"
   },
   "src/lib/keyRotation.ts": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1107",
+    "note": "Client key rotation; integration tracked by #1107 (dual-trust verification window)"
   },
   "src/lib/mainThreadOptimization.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1022 (closes #961): long-task guards in CommunityMap.jsx and MapboxWrapper.tsx"
   },
   "src/lib/memoryLeakFixes.ts": {
+    "state": "wired",
+    "note": "Wired by #1022 (closes #961): map lifecycle leak guards in CommunityMap.jsx and MapboxWrapper.tsx"
+  },
+  "src/lib/passkey.ts": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1108",
+    "note": "Passkey client; integration tracked by #1108 (recovery ceremony)"
   },
   "src/lib/powerManager.js": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1122 (closes #1105): long-shift field mode via hooks/useFieldPowerManager.js"
   },
   "src/lib/provers.js": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1081",
+    "note": "Prover chain; integration tracked by #1081 (canonical ZK prover provider)"
   },
   "src/lib/raceGate.ts": {
+    "state": "wired",
+    "note": "Wired by #1022 (closes #959): P0 multipath race gate in lib/wsClient.ts and services/networkTransport.js"
+  },
+  "src/lib/radio/licensedKeyManager.ts": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1117",
+    "note": "Licensed-band key management; integration tracked by #1117 (radio bridge)"
   },
   "src/lib/routerConfig.ts": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1098",
+    "note": "Router future-flag config; integration tracked by #1098"
   },
   "src/lib/sessionKey.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1024 (closes #922-#924): session generation ledger in lib/sessionGenerations.ts"
   },
   "src/lib/soroban-state-mgmt.ts": {
     "state": "wired",
     "note": "Cost summary used by snapshot exporter and rent renewal; surfaced in TreasuryPanel"
   },
   "src/lib/subscriptions.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "deprecated",
+    "removeAfter": "2027-03-31",
+    "issue": "#1075",
+    "note": "Not imported: #987 wired GraphQL subscriptions on the server, not this client module; no integration issue"
   },
   "src/lib/syncManager.ts": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1111",
+    "note": "Offline sync manager; integration tracked by #1111 (service-worker boot)"
   },
   "src/lib/telemetryRedactor.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1020 (closes #957): differential-privacy redactor in lib/telemetry.ts and telemetryWorkerClient.ts"
   },
   "src/lib/txBatcher.ts": {
     "state": "wired",
@@ -117,15 +158,17 @@
   },
   "src/lib/webrtc.ts": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1106",
+    "note": "WebRTC ICE classification; integration tracked by #1106 (federation NAT fallback)"
   },
   "src/lib/worker-manager.js": {
     "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "issue": "#1110",
+    "note": "ZK worker manager; #1110 decides whether it becomes the single supervised creation point or is deleted"
   },
   "server/db/indexOptimizer.ts": {
-    "state": "prototype-only",
-    "note": "No production import; integration pending"
+    "state": "wired",
+    "note": "Wired by #1002 (closes #984): index-usage optimizer in db/maintenance"
   },
   "server/db/partitioning.js": {
     "state": "prototype-only",

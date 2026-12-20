@@ -9,7 +9,7 @@
  * numbers, so a replica catching up between two requests cannot make rows be
  * skipped or repeated.
  */
-import { Router, Request, Response } from 'express';
+import { Router, type Request, type Response } from 'express';
 import type { ParsedEvent, CustodyMarker } from '../indexer/parser.js';
 import { getHistoryConn, getReplicationLagMs, getAsOfLsn, REPLICA_LAG_BUDGET_MS } from '../db/connection.ts';
 
