@@ -3,6 +3,17 @@ import { subscribeContractEvents, subscribeFlagSnapshots } from "../lib/redisPub
 
 const EVENT_TOPICS = new Set(["RqCreated", "RqAcptd", "LocUpd", "Arrived", "Resolved", "Cancelled"]);
 const MAX_BUFFERED_BYTES = 1024 * 1024;
+const GOSSIP_RATE_LIMIT_PER_SEC = 20;
+
+export function allowGossipPacket(bucket, now = Date.now(), limit = GOSSIP_RATE_LIMIT_PER_SEC) {
+  if (!bucket || now - bucket.windowStart >= 1000) {
+    return { allowed: true, nextBucket: { windowStart: now, count: 1 } };
+  }
+  if (bucket.count >= limit) {
+    return { allowed: false, nextBucket: bucket };
+  }
+  return { allowed: true, nextBucket: { windowStart: bucket.windowStart, count: bucket.count + 1 } };
+}
 
 export function attachWebSocketRelay(server, { heartbeatMs = 30_000, deployManager = null } = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096, clientTracking: true });
@@ -38,7 +49,28 @@ export function attachWebSocketRelay(server, { heartbeatMs = 30_000, deployManag
       try {
         const message = JSON.parse(raw.toString());
         if (Number.isSafeInteger(message?.seq)) client.lastSeenSeq = message.seq;
+        if (message?.type === "gossip-heartbeat" && message.digest && typeof message.digest === "object") {
+          const check = allowGossipPacket(client.gossipBucket);
+          client.gossipBucket = check.nextBucket;
+          if (!check.allowed) {
+            client.send(JSON.stringify({ type: "overload", reason: "gossip_rate_limit" }));
+            return;
+          }
+          const missingSeqs = replay
+            .filter((entry) => entry.seq > (message.digest.lastSeq ?? 0))
+            .map((entry) => entry.seq);
+          if (missingSeqs.length > 0) {
+            client.send(JSON.stringify({ type: "anti-entropy-request", missingSeqs }));
+          }
+          return;
+        }
         if (message?.type === "peer-relay" && message.peerInstance && message.envelope) {
+          const check = allowGossipPacket(client.gossipBucket);
+          client.gossipBucket = check.nextBucket;
+          if (!check.allowed) {
+            client.send(JSON.stringify({ type: "overload", reason: "gossip_rate_limit" }));
+            return;
+          }
           // Route peer-instance envelope across connected tenants
           let relayed = 0;
           for (const target of wss.clients) {
