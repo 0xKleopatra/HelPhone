@@ -195,6 +195,34 @@ export function createAuditStreamer(options) {
   return new ContractEventStreamer(options);
 }
 
+export async function loadAuditOffset(query, consumerId = "audit-streamer") {
+  const result = await query(
+    `SELECT last_ledger, last_tx_hash, last_event_index, updated_at
+     FROM audit_stream_offsets WHERE consumer_id = $1`,
+    [consumerId],
+  );
+  return result.rows?.[0] ?? { last_ledger: 0, last_tx_hash: null, last_event_index: null };
+}
+
+export async function persistAuditOffset(query, offset, consumerId = "audit-streamer") {
+  await query(
+    `INSERT INTO audit_stream_offsets (consumer_id, last_ledger, last_tx_hash, last_event_index, updated_at)
+     VALUES ($1, $2, $3, $4, NOW())
+     ON CONFLICT (consumer_id) DO UPDATE
+       SET last_ledger = EXCLUDED.last_ledger,
+           last_tx_hash = EXCLUDED.last_tx_hash,
+           last_event_index = EXCLUDED.last_event_index,
+           updated_at = NOW()`,
+    [consumerId, offset.last_ledger ?? 0, offset.last_tx_hash ?? null, offset.last_event_index ?? null],
+  );
+}
+
+export function streamerLagMs(lastUpdatedAt, now = Date.now()) {
+  if (!lastUpdatedAt) return null;
+  const ts = Date.parse(lastUpdatedAt);
+  return Number.isFinite(ts) ? Math.max(0, now - ts) : null;
+}
+
 // ── ADR-020 dispatch shedding audit ────────────────────────────────────────
 //
 // Every message shed by the dispatch queue (or by federation overload control)

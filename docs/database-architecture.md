@@ -38,6 +38,22 @@ HelPhone uses PostgreSQL (via `pg`) with a hardened connection pool manager that
 | `PG_MAX_CONNECTIONS` | `20` | Hard cap |
 | `PG_IDLE_TIMEOUT_MS` | `30000` | Idle reclamation (30s) |
 | `DEBUG_POOL` | `false` | Verbose pool logs |
+| `INDEXER_MAX_QUEUE` | `1000` | Bounded ledger queue; polling pauses at capacity |
+| `POOL_PRESSURE_THRESHOLD` | `0.8` | Pause ingestion when active/max connections exceed this ratio |
+
+The runtime pool is `server/db/poolManager.ts` loaded through `server/db/connection.ts`. Pool size is not raised as part of ISP-023.
+
+## ISP-023 ingestion, partitions, export, and streaming
+
+- The indexer daemon uses a bounded in-memory ledger queue. Already-fetched ledgers are not truncated. Polling pauses on queue capacity, pool pressure, or audit-streamer lag, then resumes with jitter.
+- Events persist per ledger with one `UNNEST` insert and identity `(ledger_seq, tx_hash, event_index)`.
+- `ensureUpcomingMonthlyPartitions()` records the current month plus the next two months in `event_index_partition_registry`. Startup validation fails loudly if a required registry row is missing. Existing tables are not dropped or recreated.
+- Partition maintenance runs with the existing `DB_MAINTENANCE_ENABLED` scheduler and `DB_MAINTENANCE_WINDOW_START_UTC` / `END` window (default 02:00–05:00 UTC).
+- Recovery: re-run migrator startup validation, insert missing registry rows, then backfill from `indexer_cursor` without rewriting historical partitions.
+- Audit streaming persists offsets in `audit_stream_offsets`. Redis Pub/Sub remains a live notification path, not durable storage.
+- Exports use ledger-range cursor pagination and a statement timeout. Large exports should not run concurrently with maintenance-window VACUUM/REINDEX.
+
+Load targets (500 events/s, 30 minutes, p99 insert < 500 ms, streamer lag < 10 s) are **unverified** until `scripts/indexer-load-harness.mjs` is run against a provisioned database.
 
 ### Background Tasks
 

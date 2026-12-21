@@ -88,6 +88,18 @@ export async function verifyIndexUsage(
   return { usesExpectedIndex, plan };
 }
 
+/**
+ * Index recommendations are advisory only. Schema changes must land as
+ * explicit append-only migrations (see migrations/20261221000000_event_identity_and_audit_offsets.sql
+ * for the event identity unique index). The optimizer never mutates production
+ * schema on its own.
+ */
+export const INDEX_RECOMMENDATION_POLICY = {
+  mutateSchema: false,
+  requireMigration: true,
+  rejectedAutomaticDrop: 'DROP INDEX is never issued by the scheduler; operators review recommendations.',
+};
+
 /** Drops an unused, non-primary-key index. Caller is responsible for confirming safety. */
 export async function dropUnusedIndex(indexName: string): Promise<void> {
   if (!/^[a-zA-Z0-9_]+$/.test(indexName)) {

@@ -21,6 +21,7 @@ import { getMaintenanceConfig, type MaintenanceConfig } from '../env.js'
 import { withClient } from './connection.js'
 import { runPartitionEviction } from './partitionEviction.js'
 import { findDuplicateIndexes, findUnusedIndexes } from './indexOptimizer.js'
+import { ensureUpcomingMonthlyPartitions } from './partitioning.js'
 
 export type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
 
@@ -170,6 +171,7 @@ export async function runMaintenance(deps: MaintenanceDeps = {}): Promise<Mainte
         if (unused.length || duplicate.length) {
           log('[db-maintenance] ALERT index candidates require review', { unused: unused.length, duplicate: duplicate.length })
         }
+        await ensureUpcomingMonthlyPartitions(query)
         return []
       })
     } catch (error) {

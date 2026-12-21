@@ -85,3 +85,53 @@ export function createPartitionManifest(config) {
     ddl: renderPartitionDDL(partitions, config),
   };
 }
+
+export function upcomingMonthWindows(from = new Date(), count = 2) {
+  const windows = [];
+  let cursor = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), 1));
+  for (let i = 0; i <= count; i++) {
+    const start = new Date(cursor);
+    const end = nextMonth(cursor);
+    windows.push({
+      nameSuffix: monthKey(start),
+      from: start.toISOString(),
+      to: end.toISOString(),
+    });
+    cursor = end;
+  }
+  return windows;
+}
+
+export function requiredFuturePartitionNames(baseTable = "event_index", from = new Date()) {
+  return upcomingMonthWindows(from, 2).map((w) => `${baseTable}_${w.nameSuffix}`);
+}
+
+export async function ensureUpcomingMonthlyPartitions(query, { baseTable = "event_index", now = new Date() } = {}) {
+  const windows = upcomingMonthWindows(now, 2);
+  const created = [];
+  for (const window of windows) {
+    const name = `${baseTable}_${window.nameSuffix}`;
+    await query(
+      `INSERT INTO event_index_partition_registry (partition_name, range_start, range_end)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (partition_name) DO NOTHING`,
+      [name, window.from, window.to],
+    );
+    created.push(name);
+  }
+  return created;
+}
+
+export async function findMissingRequiredPartitions(query, { baseTable = "event_index", now = new Date() } = {}) {
+  const required = requiredFuturePartitionNames(baseTable, now);
+  try {
+    const result = await query(
+      `SELECT partition_name FROM event_index_partition_registry WHERE partition_name = ANY($1::text[])`,
+      [required],
+    );
+    const present = new Set((result.rows || []).map((r) => r.partition_name));
+    return required.filter((name) => !present.has(name));
+  } catch (err) {
+    return required;
+  }
+}

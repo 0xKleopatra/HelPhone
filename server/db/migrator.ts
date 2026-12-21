@@ -361,6 +361,19 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
  */
 export async function runMigrationsAtStartup(options: Omit<RunMigrationsOptions, 'runner'> = {}): Promise<MigrationRunReport> {
   const report = await runMigrations(options);
+  try {
+    const { query } = await import('./connection.js');
+    const partitioning = await import('./partitioning.js');
+    await partitioning.ensureUpcomingMonthlyPartitions(query);
+    const missing = await partitioning.findMissingRequiredPartitions(query);
+    if (missing.length > 0) {
+      const message = `Required future partitions missing: ${missing.join(', ')}. Run partition maintenance before the month boundary.`;
+      report.error = report.error ? `${report.error}; ${message}` : message;
+      console.error('[migrate] ' + message);
+    }
+  } catch (err) {
+    console.error('[migrate] partition validation skipped or failed:', err instanceof Error ? err.message : err);
+  }
   return report;
 }
 
