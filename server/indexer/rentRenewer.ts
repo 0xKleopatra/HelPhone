@@ -1,5 +1,8 @@
 import { rpc, TransactionBuilder, Networks, Contract } from '@stellar/stellar-sdk';
 import type { SorobanCostSummary } from '../../src/lib/soroban-state-mgmt.ts';
+import { acquireRenewerLock, releaseRenewerLock } from './renewerLock.ts';
+import { getRedis } from '../lib/redis.ts';
+import { bumpFootprintEpoch, patchOpsSnapshot } from '../opsMetrics.ts';
 
 const TTL_THRESHOLD_LEDGERS = 10_000;
 const EXTEND_TO_LEDGERS = 100_000;
@@ -39,6 +42,24 @@ export class RentRenewer {
   }
 
   async renewIfNeeded(contractId: string, sourceKeypair: any, policy: RentRenewalPolicy = {}): Promise<RentRenewalResult> {
+    const redis = await getRedis();
+    const singleInstance = process.env.INDEXER_RENEWER_SINGLE_INSTANCE === 'true';
+    const lock = await acquireRenewerLock(contractId, redis, { singleInstanceFallback: singleInstance });
+    patchOpsSnapshot((ops) => {
+      ops.renewer.lockMode = lock.mode;
+      ops.renewer.degraded = lock.mode === 'deferred';
+    });
+    if (!lock.acquired || !lock.token) {
+      return {
+        key: contractId,
+        previousTtl: -1,
+        renewed: false,
+        skippedReason: 'error',
+        error: lock.reason === 'redis_unavailable'
+          ? 'Rent renewal deferred: Redis unavailable and single-instance fallback is disabled'
+          : 'Rent renewal lock not acquired',
+      };
+    }
     try {
       const ttl = await this.checkTtl(contractId);
       const summaryEntry = policy.costSummary?.entries.find((e) => e.key === contractId);
@@ -68,6 +89,12 @@ export class RentRenewer {
       const response = await this.server.sendTransaction(tx);
 
       this.logRenewal(contractId, ttl, response.hash);
+      bumpFootprintEpoch();
+      patchOpsSnapshot((ops) => {
+        ops.renewer.lastRunAt = Date.now();
+        ops.renewer.lagMs = 0;
+        ops.footprint.epoch = ops.footprint.epoch + 1;
+      });
 
       return {
         key: contractId,
@@ -84,6 +111,8 @@ export class RentRenewer {
         error: error instanceof Error ? error.message : String(error),
         skippedReason: 'error',
       };
+    } finally {
+      await releaseRenewerLock(contractId, lock.token, redis, lock.mode);
     }
   }
 
@@ -106,7 +135,10 @@ export class RentRenewer {
       return pb - pa || a.localeCompare(b);
     });
     const results: RentRenewalResult[] = [];
-    for (const id of ordered) {
+    const budget = policy.budgetUnits ?? Number(process.env.RENT_RENEWAL_BUDGET || 8);
+    for (const id of ordered.slice(0, Math.max(1, budget))) {
+      const jitter = 50 + Math.floor(Math.random() * 200);
+      await new Promise((resolve) => setTimeout(resolve, jitter));
       results.push(await this.renewIfNeeded(id, sourceKeypair, policy));
     }
     return results;

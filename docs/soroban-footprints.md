@@ -122,3 +122,11 @@ console.log(summarizeFootprint(template)) // { readOnlyCount, readWriteCount, to
 console.log(footprintCacheStats())        // cache telemetry
 clearFootprintCache()
 ```
+
+## ISP-022 consistency rules
+
+- A write pins one RPC URL for simulate → optional restore → sign → submit.
+- Simulation ledger is recorded. If the latest ledger on that same endpoint is more than `TX_MAX_LEDGER_STALENESS` (default 2) ahead, the client re-simulates instead of submitting stale XDR.
+- Health failover may change the module-level read server, but it must not submit a simulation produced on a different endpoint.
+- Rent renewal bumps a footprint epoch and invalidates cached templates for the renewed contract. Clients read `/health/ops` `footprint.epoch` and drop stale templates. If that path is unavailable, the existing 15-minute TTL remains the bounded fallback.
+- Restore: SDK simulation `restorePreamble` is preserved, a restore-footprint transaction is signed with the existing wallet flow, then the original invocation is re-simulated. Restore failures stay distinct from authorization failures.
