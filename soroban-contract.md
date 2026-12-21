@@ -435,3 +435,34 @@ those are fixed so the oracle work is testable, and governance now has tests.
 `Evicted` event: topics `["evicted", wallet]`, data `{ index, record }` where `record` is the full displaced `ExpertVerification`, so an indexer can archive it before it is unreadable on chain.
 
 See `docs/storage-optimization.md` for the layout, rent and compatibility notes.
+
+## ISP-021 grant cascade
+
+Intended invocation sequence:
+
+1. `helphone_dao.execute_grant_cascade(executor, proposal_id, incident_id, asset, recipient, amount, public_inputs, proof_bytes)`
+2. `aegis_vault.release_dao_grant(...)` after `dao.require_auth()` and the configured DAO address check
+3. `emergency_vault.authorize_incident_payout(...)` after `aegis_vault.require_auth()`
+4. `maintainer_vault.collect_fee` / `disburse` for protocol fees
+
+Authorization signers:
+
+- Executor wallet signs the outer DAO call (`executor.require_auth()`).
+- Nested hops use contract-invoker authorization. Signing the outer envelope does not by itself satisfy a nested address credential the wallet cannot sign; the client fails closed with a typed `wallet_auth_entry` error.
+- Admin authorization is limited to configure / upgrade / transfer_admin. There is no blanket admin path for disbursement.
+- When Aegis privacy is enabled, `release_dao_grant` requires a valid ZK proof. Empty proofs fail closed.
+
+TTL: cascade storage uses instance/persistent entries already covered by the rent renewer. After renewal, clients must not reuse a footprint cached before the TTL extension.
+
+Required IDs (never invent placeholders):
+
+- `VITE_HELPHONE_DAO_CONTRACT_ID` or `VITE_HELPHONE_DAO_ID`
+- `VITE_AEGIS_VAULT_ID`
+- `VITE_EMERGENCY_VAULT_ID`
+- `VITE_MAINTAINER_VAULT_ID`
+
+Local deployment: build each crate under `contracts/`, deploy with the Stellar CLI against a local node, then call the admin configure entry points. Testnet deployment, live cascade submission, and WASM-based binding regeneration remain outstanding until deployed WASMs and funded signers exist.
+
+Admin rotation: current admin calls `transfer_admin` on each contract; the new admin must re-confirm cascade addresses after rotation.
+
+Bindings: `npm run bindings:soroban` writes `src/generated/soroban-bindings.ts` atomically. CI drift check: `node scripts/check-soroban-bindings.js`.

@@ -19,9 +19,11 @@
 #![no_std]
 
 use soroban_sdk::{
+    auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error,
+    symbol_short, token, vec,
     xdr::{FromXdr, ToXdr},
-    Address, Bytes, BytesN, Env, IntoVal, TryFromVal, Val, Vec,
+    Address, Bytes, BytesN, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
 };
 
 pub const LAYOUT_NORMALIZED: u32 = 0;
@@ -51,6 +53,11 @@ pub enum SpikeError {
     UnknownIncident = 2,
     DuplicateAck = 3,
     ResponderLimit = 4,
+    Unauthorized = 5,
+    NotConfigured = 6,
+    InvalidAmount = 7,
+    AlreadyDisbursed = 8,
+    FeeSettlementFailed = 9,
 }
 
 #[contracttype]
@@ -82,16 +89,44 @@ pub struct Summary {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PayoutReceipt {
+    pub proposal_id: u64,
+    pub incident_id: u32,
+    pub recipient: Address,
+    pub gross_amount: i128,
+    pub fee_amount: i128,
+    pub net_amount: i128,
+    pub maintainer_disbursed: i128,
+}
+
+#[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Layout,
     Tier,
+    Admin,
+    AegisVault,
+    MaintainerVault,
+    PayoutRecord(u64, u32),
     Incident(u32),
     Ack(u32, Address),
     Bucket(u32),
     AckAgg(u32),
     Responder(Address),
     NextResponder,
+}
+
+#[contractevent(topics = ["incident_payout"], data_format = "map")]
+pub struct IncidentPayoutEvent {
+    #[topic]
+    pub proposal_id: u64,
+    #[topic]
+    pub incident_id: u32,
+    pub recipient: Address,
+    pub gross_amount: i128,
+    pub fee_amount: i128,
+    pub net_amount: i128,
 }
 
 /// Emitted by the packed layout so individual stake signatures remain auditable
@@ -202,6 +237,188 @@ impl EmergencyVault {
         }
         env.storage().instance().set(&DataKey::Layout, &layout);
         env.storage().instance().set(&DataKey::Tier, &tier);
+    }
+
+    /// Configure the admin, upstream Aegis Vault, and downstream Maintainer Vault
+    /// for authorized incident payout cascades (ISP-021).
+    pub fn configure_authority(
+        env: Env,
+        admin: Address,
+        aegis_vault: Address,
+        maintainer_vault: Address,
+    ) -> Result<(), SpikeError> {
+        if let Some(existing_admin) = env.storage().instance().get::<_, Address>(&DataKey::Admin) {
+            if existing_admin != admin {
+                return Err(SpikeError::Unauthorized);
+            }
+            existing_admin.require_auth();
+        } else {
+            admin.require_auth();
+            env.storage().instance().set(&DataKey::Admin, &admin);
+        }
+        env.storage().instance().set(&DataKey::AegisVault, &aegis_vault);
+        env.storage().instance().set(&DataKey::MaintainerVault, &maintainer_vault);
+        Ok(())
+    }
+
+    pub fn get_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Admin)
+    }
+
+    pub fn transfer_admin(
+        env: Env,
+        current_admin: Address,
+        new_admin: Address,
+    ) -> Result<(), SpikeError> {
+        let stored: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(SpikeError::NotConfigured)?;
+        if current_admin != stored {
+            return Err(SpikeError::Unauthorized);
+        }
+        current_admin.require_auth();
+        env.storage().instance().set(&DataKey::Admin, &new_admin);
+        Ok(())
+    }
+
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), SpikeError> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(SpikeError::NotConfigured)?;
+        admin.require_auth();
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        Ok(())
+    }
+
+    /// Hop 3 of the grant cascade: invoked by `aegis_vault` after reserve release.
+    /// Verifies `aegis_vault` auth, collects protocol fees via `maintainer_vault`
+    /// using explicit `authorize_as_current_contract` for the nested SAC transfer,
+    /// disburses the net payout to `recipient`, and settles maintainer payouts.
+    pub fn authorize_incident_payout(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+        incident_id: u32,
+        asset: Address,
+        recipient: Address,
+        gross_amount: i128,
+    ) -> Result<PayoutReceipt, SpikeError> {
+        let expected_aegis: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::AegisVault)
+            .ok_or(SpikeError::NotConfigured)?;
+        if caller != expected_aegis {
+            return Err(SpikeError::Unauthorized);
+        }
+        caller.require_auth();
+
+        if gross_amount <= 0 {
+            return Err(SpikeError::InvalidAmount);
+        }
+
+        let payout_key = DataKey::PayoutRecord(proposal_id, incident_id);
+        if env.storage().persistent().has(&payout_key) {
+            return Err(SpikeError::AlreadyDisbursed);
+        }
+
+        // Verify the incident exists before disbursing.
+        let incident_exists = if layout(&env) == LAYOUT_NORMALIZED {
+            st_has(&env, &DataKey::Incident(incident_id))
+        } else {
+            st_has(&env, &DataKey::Bucket(incident_id / BUCKET_SLOTS))
+        };
+        if !incident_exists {
+            return Err(SpikeError::UnknownIncident);
+        }
+
+        let maintainer_vault: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::MaintainerVault)
+            .ok_or(SpikeError::NotConfigured)?;
+
+        let this = env.current_contract_address();
+        let preview_fee: i128 = env.invoke_contract(
+            &maintainer_vault,
+            &Symbol::new(&env, "preview_fee"),
+            vec![&env, gross_amount.into_val(&env)],
+        );
+
+        let fee_amount: i128 = if preview_fee > 0 {
+            // Authorize the nested SAC transfer that `maintainer_vault::collect_fee`
+            // performs on behalf of `emergency_vault` (`payer = this`).
+            env.authorize_as_current_contract(vec![
+                &env,
+                InvokerContractAuthEntry::Contract(SubContractInvocation {
+                    context: ContractContext {
+                        contract: asset.clone(),
+                        fn_name: symbol_short!("transfer"),
+                        args: (this.clone(), maintainer_vault.clone(), preview_fee).into_val(&env),
+                    },
+                    sub_invocations: vec![&env],
+                }),
+            ]);
+            env.invoke_contract(
+                &maintainer_vault,
+                &Symbol::new(&env, "collect_fee"),
+                vec![&env, this.clone().into_val(&env), gross_amount.into_val(&env)],
+            )
+        } else {
+            0
+        };
+
+        let net_amount = gross_amount - fee_amount;
+        if net_amount < 0 {
+            return Err(SpikeError::FeeSettlementFailed);
+        }
+
+        if net_amount > 0 {
+            token::Client::new(&env, &asset).transfer(&this, &recipient, &net_amount);
+        }
+
+        let maintainer_disbursed: i128 = env.invoke_contract(
+            &maintainer_vault,
+            &Symbol::new(&env, "disburse"),
+            vec![&env],
+        );
+
+        let receipt = PayoutReceipt {
+            proposal_id,
+            incident_id,
+            recipient: recipient.clone(),
+            gross_amount,
+            fee_amount,
+            net_amount,
+            maintainer_disbursed,
+        };
+        env.storage().persistent().set(&payout_key, &receipt);
+
+        IncidentPayoutEvent {
+            proposal_id,
+            incident_id,
+            recipient,
+            gross_amount,
+            fee_amount,
+            net_amount,
+        }
+        .publish(&env);
+
+        Ok(receipt)
+    }
+
+    pub fn get_payout_receipt(
+        env: Env,
+        proposal_id: u64,
+        incident_id: u32,
+    ) -> Option<PayoutReceipt> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::PayoutRecord(proposal_id, incident_id))
     }
 
     pub fn open_incident(env: Env, id: u32, severity: u32, lat: i32, lng: i32) {
