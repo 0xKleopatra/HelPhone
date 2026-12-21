@@ -4,6 +4,12 @@ import { CrossRouteResourceManager, MapboxGLResourceManager } from "../lib/memor
 import { DEFAULT_LONG_TASK_THRESHOLDS, LongTaskMonitor } from "../lib/mainThreadOptimization.ts";
 import ClusteredMapLayer from "./ClusteredMapLayer.jsx";
 import { useReducedMotion } from "../hooks/useReducedMotion.js";
+import {
+  describeMapFreshness,
+  requestIncidentRefresh,
+  requestMapFreshness,
+  syncDisasterUpdates,
+} from "../lib/mapFreshnessClient.js";
 
 const MAP_WIDTH = 1140;
 const MAP_HEIGHT = 540;
@@ -60,6 +66,9 @@ export default function CommunityMap({
   const [forceMain, setForceMain] = useState(false);
   const [mapStatus, setMapStatus] = useState("operational"); // 'operational' | 'updating' | 'anomaly'
   const [statusMessage, setStatusMessage] = useState(null);
+  // ISP-019 (#688): per-layer age of the offline map, from the service worker.
+  const [freshness, setFreshness] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
   const hasOverlay = overlays !== undefined;
   // Gate all SVG/SMIL/canvas animations when reduced motion is preferred (#1102).
   const reduced = useReducedMotion();
@@ -107,12 +116,25 @@ export default function CommunityMap({
       } else if (data.type === "TILE_ANOMALY") {
         setMapStatus("anomaly");
         setStatusMessage(`Tile integrity anomaly detected (${data.payload?.reason || "rejected"}).`);
+      } else if (data.type === "MAP_FRESHNESS") {
+        setFreshness(describeMapFreshness(data.snapshot));
+      } else if (data.type === "INCIDENT_AREA_REFRESHED" || data.type === "INCIDENT_AREA_REFRESH_FAILED") {
+        setRefreshing(false);
       }
     };
     navigator.serviceWorker.addEventListener("message", handleSwMessage);
     mapboxMgr.registerEventListener("message", handleSwMessage, navigator.serviceWorker);
+    requestMapFreshness();
+    void syncDisasterUpdates().catch(() => undefined);
     return () => navigator.serviceWorker.removeEventListener("message", handleSwMessage);
   }, []);
+
+  const handleRefreshIncidentArea = () => {
+    const ids = freshness?.zoneIds ?? [];
+    if (!ids.length) return;
+    setRefreshing(true);
+    ids.forEach((id) => requestIncidentRefresh(id));
+  };
 
   const handlePurgeTiles = () => {
     if (typeof navigator !== "undefined" && navigator.serviceWorker?.controller) {
@@ -376,6 +398,52 @@ export default function CommunityMap({
           pointerEvents: "none",
         }}
       />
+    )}
+    {freshness && (
+      <div
+        data-testid="map-freshness"
+        role={freshness.warning ? "alert" : "status"}
+        style={{
+          position: "absolute",
+          bottom: 10,
+          left: 10,
+          right: 10,
+          background: freshness.warning ? "rgba(255, 122, 107, 0.95)" : "rgba(35, 75, 78, 0.85)",
+          color: freshness.warning ? "#234B4E" : "#ECE0CC",
+          padding: "4px 10px",
+          borderRadius: 4,
+          fontSize: 11,
+          fontFamily: "monospace",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 8,
+          zIndex: 10,
+        }}
+      >
+        <span>
+          {freshness.label}
+          {freshness.warning ? ` — ${freshness.warning}` : ""}
+        </span>
+        {freshness.zoneIds.length > 0 && (
+          <button
+            type="button"
+            onClick={handleRefreshIncidentArea}
+            disabled={refreshing}
+            style={{
+              background: "#234B4E",
+              border: "none",
+              color: "#ECE0CC",
+              padding: "2px 8px",
+              borderRadius: 3,
+              cursor: refreshing ? "wait" : "pointer",
+              fontSize: 11,
+            }}
+          >
+            {refreshing ? "Refreshing…" : "Refresh incident area"}
+          </button>
+        )}
+      </div>
     )}
     {statusMessage && (
       <div

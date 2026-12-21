@@ -80,3 +80,20 @@ Data format options:
 - **Server-precomputed CH (`HPCH`):** only for the largest zones.
 
 **Not done:** an on-device measurement, and a browser E2E with the network disabled. The offline E2E runs the real worker protocol in Node with fetch failing and tiles served from the Cache API.
+
+## Amendment: map and road-network freshness in disaster zones (ISP-019, #688)
+
+**Problem.** The PWA uses `injectManifest`, so the `runtimeCaching` list in `vite.config.ts` was never applied; `src/service-worker.js` decided everything. It served `/data/road-network.json` (and every other `/data/*.json`) cache-first with no expiry, so a graph republished at the same URL — a road closure — never reached a client that had it cached. Map tiles were stale-while-revalidate with no recorded age, and the quota trim deleted the first 10 tile keys in insertion order, which could be the active incident's tiles. Nothing on screen said how old the map was.
+
+**Decisions.**
+
+- **Versioned road network.** The graph is published as `/data/road-network.v{N}.json` behind `/data/road-network.manifest.json` (`{ version, file, updatedAt }`). The SW serves the manifest network-first (cached copy offline) and each version from its own cache `road-network-v{N}`. An old cache key cannot answer for a new version. `src/lib/routing.ts` (`loadRoadNetworkWithVersion`) reads the manifest first and falls back to the legacy file only when no manifest exists. The legacy file and other `/data/*.json` are now network-first with cache fallback.
+- **Migration.** Dual-read during rollout: clients without a manifest keep using `/data/road-network.json`. A superseded version is purged only after the newer one is cached, so an offline client always keeps one graph.
+- **Tile age.** Every cached tile carries `x-helphone-cached-at`. Inside an active incident zone a tile older than 6 h is `stale` and the map shows "Map may be outdated"; a tile with no recorded age is reported as such, never as fresh.
+- **Retention hierarchy.** Incident zones (bounding boxes) pin their tiles. Trimming removes expired and least-recent tiles *outside* zones first and never evicts a pinned tile to make room (`planTileTrim` in `src/lib/mapFreshness.js`); the cache budget is 500 unpinned tiles, 7-day max age.
+- **Invalidation.** `GET /api/events/map-freshness` lists active incident zones (±0.02° around each unresolved incident, versioned by the incident) and the road-network manifest. The page hands it to the SW (`DISASTER_UPDATE`); for each new or changed zone the SW revalidates only the cached tiles inside that bbox (`cache: "no-store"`, at most 200 tiles, failed fetches keep the cached tile), then moves to the newest graph version. `REFRESH_INCIDENT_AREA` does the same on demand from the map's "Refresh incident area" button. Nothing outside the zone is purged.
+- **Freshness UX.** `CommunityMap.jsx` shows `Tiles 2h old · Roads v1 · Zones 2` from the SW's `MAP_FRESHNESS` snapshot, with an alert banner when incident tiles are stale or missing.
+
+**Unchanged.** The HPGR worker path (`src/lib/offlineRouting.js`, `src/workers/routingWorker.js`, `src/utils/graphTraversal.js`) already versions and verifies its tiles (#893) and needed no change.
+
+**Not done yet.** A browser Playwright disaster-propagation leg (publish → throttled client honors the closure) and freshness telemetry export; the propagation is covered in `test/map-freshness.test.js` at the loader + router level.
