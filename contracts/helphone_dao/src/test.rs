@@ -666,3 +666,164 @@ fn checkpoint_retention_rejects_pruning_inside_timelock_window() {
     assert!(crate::validate_checkpoint_retention(1_000, 34_560, 120, 35_000).is_err());
     assert!(crate::validate_checkpoint_retention(1_000, 34_560, 120, 35_680).is_ok());
 }
+
+// ── Peer Seed List tests (issue #857) ──────────────────────────────────────
+
+fn seed_identity(env: &Env) -> Address { Address::generate(env) }
+
+fn fake_vault_root(env: &Env) -> soroban_sdk::Bytes {
+    let mut b = soroban_sdk::Bytes::new(env);
+    for i in 0u8..32 { b.push_back(i); }
+    b
+}
+
+fn pass_seed_proposal(env: &Env, t: &Setup, proposal_id: u64) {
+    // Vote for
+    let v = voter(env, t);
+    t.dao.cast_vote(&v, &proposal_id, &VoteDirection::For);
+    // Advance past voting + timelock
+    pass_timelock(env);
+    t.dao.queue_proposal(&proposal_id).unwrap();
+    pass_timelock(env);
+    t.dao.execute_proposal(&proposal_id).unwrap();
+}
+
+#[test]
+fn add_seed_round_trip() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+    env.ledger().set_timestamp(T0);
+
+    let identity = seed_identity(&env);
+    let domain = soroban_sdk::String::from_str(&env, "node.example.com:8080");
+    let vr = fake_vault_root(&env);
+
+    let pid = t.dao.propose_add_seed(&t.admin, &identity, &domain, &vr).unwrap();
+    pass_seed_proposal(&env, &t, pid);
+
+    t.dao.apply_seed_proposal(&pid, &identity, &domain, &vr).unwrap();
+
+    assert_eq!(t.dao.seed_count(), 1);
+    let page = t.dao.get_seeds(&0, &10);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page.get(0).unwrap().domain, domain);
+}
+
+#[test]
+fn remove_seed_works() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+    env.ledger().set_timestamp(T0);
+
+    let identity = seed_identity(&env);
+    let domain = soroban_sdk::String::from_str(&env, "peer.helphone.io");
+    let vr = fake_vault_root(&env);
+
+    // Add
+    let pid_add = t.dao.propose_add_seed(&t.admin, &identity, &domain, &vr).unwrap();
+    pass_seed_proposal(&env, &t, pid_add);
+    t.dao.apply_seed_proposal(&pid_add, &identity, &domain, &vr).unwrap();
+    assert_eq!(t.dao.seed_count(), 1);
+
+    // Remove
+    let empty_domain = soroban_sdk::String::from_str(&env, "");
+    let empty_vr = soroban_sdk::Bytes::new(&env);
+    let pid_rm = t.dao.propose_remove_seed(&t.admin, &identity).unwrap();
+    pass_seed_proposal(&env, &t, pid_rm);
+    t.dao.apply_seed_proposal(&pid_rm, &identity, &empty_domain, &empty_vr).unwrap();
+
+    assert_eq!(t.dao.seed_count(), 0);
+    assert_eq!(t.dao.get_seeds(&0, &10).len(), 0);
+}
+
+#[test]
+fn duplicate_identity_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+    env.ledger().set_timestamp(T0);
+
+    let identity = seed_identity(&env);
+    let domain = soroban_sdk::String::from_str(&env, "node.helphone.io");
+    let vr = fake_vault_root(&env);
+
+    let pid = t.dao.propose_add_seed(&t.admin, &identity, &domain, &vr).unwrap();
+    pass_seed_proposal(&env, &t, pid);
+    t.dao.apply_seed_proposal(&pid, &identity, &domain, &vr).unwrap();
+
+    // Second add with same identity should fail at the proposal step.
+    let result = t.dao.propose_add_seed(&t.admin, &identity, &domain, &vr);
+    assert_eq!(result, Err(DaoError::SeedAlreadyExists));
+}
+
+#[test]
+fn invalid_domain_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+
+    let identity = seed_identity(&env);
+    let vr = fake_vault_root(&env);
+
+    // Empty domain
+    let result = t.dao.propose_add_seed(
+        &t.admin, &identity,
+        &soroban_sdk::String::from_str(&env, ""),
+        &vr,
+    );
+    assert_eq!(result, Err(DaoError::InvalidDomain));
+}
+
+#[test]
+fn invalid_vault_root_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+
+    let identity = seed_identity(&env);
+    let domain = soroban_sdk::String::from_str(&env, "node.helphone.io");
+    // 16 bytes instead of 32
+    let mut short_vr = soroban_sdk::Bytes::new(&env);
+    for i in 0u8..16 { short_vr.push_back(i); }
+
+    let result = t.dao.propose_add_seed(&t.admin, &identity, &domain, &short_vr);
+    assert_eq!(result, Err(DaoError::InvalidVaultRoot));
+}
+
+#[test]
+fn remove_nonexistent_seed_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+
+    let identity = seed_identity(&env);
+    let result = t.dao.propose_remove_seed(&t.admin, &identity);
+    assert_eq!(result, Err(DaoError::SeedNotFound));
+}
+
+#[test]
+fn get_seeds_pagination() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+    env.ledger().set_timestamp(T0);
+    let vr = fake_vault_root(&env);
+
+    // Add 3 seeds
+    for i in 0u32..3 {
+        let identity = seed_identity(&env);
+        let domain_str = soroban_sdk::format!(&env, "node{}.helphone.io", i);
+        let pid = t.dao.propose_add_seed(&t.admin, &identity, &domain_str, &vr).unwrap();
+        pass_seed_proposal(&env, &t, pid);
+        t.dao.apply_seed_proposal(&pid, &identity, &domain_str, &vr).unwrap();
+    }
+
+    assert_eq!(t.dao.seed_count(), 3);
+    // Page size 2: first page returns 2, second returns 1.
+    let p1 = t.dao.get_seeds(&0, &2);
+    let p2 = t.dao.get_seeds(&2, &2);
+    assert_eq!(p1.len(), 2);
+    assert_eq!(p2.len(), 1);
+}
