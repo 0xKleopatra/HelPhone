@@ -1,4 +1,4 @@
-import { rpc, TransactionBuilder, Networks, Contract } from '@stellar/stellar-sdk';
+import { rpc, TransactionBuilder, Networks, Contract, Operation, SorobanDataBuilder } from '@stellar/stellar-sdk';
 import type { SorobanCostSummary } from '../../src/lib/soroban-state-mgmt.ts';
 import { acquireRenewerLock, releaseRenewerLock } from './renewerLock.ts';
 import { getRedis } from '../lib/redis.ts';
@@ -78,15 +78,26 @@ export class RentRenewer {
       }
 
       const account = await this.server.getAccount(sourceKeypair.publicKey());
+      const contract = new Contract(contractId);
       const tx = new TransactionBuilder(account, {
         fee: '10000',
         networkPassphrase: this.networkPassphrase,
       })
+        .setSorobanData(new SorobanDataBuilder().setReadOnly([contract.getFootprint()]).build())
+        .addOperation(Operation.extendFootprintTtl({ extendTo: EXTEND_TO_LEDGERS }))
         .setTimeout(30)
         .build();
 
-      tx.sign(sourceKeypair);
-      const response = await this.server.sendTransaction(tx);
+      const sim = await this.server.simulateTransaction(tx);
+      if ((sim as { error?: unknown }).error) {
+        throw new Error(`extendFootprintTtl simulation failed: ${String((sim as { error?: unknown }).error)}`);
+      }
+      const prepared = rpc.assembleTransaction(tx, sim as never).build();
+      prepared.sign(sourceKeypair);
+      const response = await this.server.sendTransaction(prepared);
+      if ((response as { status?: string }).status === 'ERROR') {
+        throw new Error('extendFootprintTtl submission failed');
+      }
 
       this.logRenewal(contractId, ttl, response.hash);
       bumpFootprintEpoch();

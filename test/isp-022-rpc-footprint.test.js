@@ -1,4 +1,5 @@
 import { describe, expect, it, beforeEach } from "vitest";
+import { readFileSync } from "node:fs";
 import {
   classifySorobanFailure,
   estimateDynamicFee,
@@ -46,5 +47,12 @@ describe("ISP-022 RPC, footprint, restore, fees", () => {
     expect(local.acquired).toBe(true);
     expect(lockKey("CABC")).toBe("renewer:lock:CABC");
     await releaseRenewerLock("CABC", local.token, null, local.mode);
+  });
+
+  it("renews contract TTL with extendFootprintTtl rather than an empty envelope", () => {
+    const source = readFileSync(new URL("../server/indexer/rentRenewer.ts", import.meta.url), "utf8");
+    expect(source).toMatch(/Operation\.extendFootprintTtl/);
+    expect(source).toMatch(/simulateTransaction/);
+    expect(source).not.toMatch(/\.setTimeout\(30\)\s*\.build\(\);\s*tx\.sign/s);
   });
 });

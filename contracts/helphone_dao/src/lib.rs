@@ -1619,6 +1619,18 @@ impl HelPhoneDao {
             return Err(DaoError::InvalidProposal);
         }
 
+        // Bind cascade payout args to the voted grant when one is attached.
+        // Callers cannot redirect a passed FundAllocation to a different
+        // recipient or inflate the approved amount.
+        if let Some(grant) = sustainability::get_grant(&env, proposal_id) {
+            if grant.amount != amount {
+                return Err(DaoError::InvalidAmount);
+            }
+            if grant.maintainer != recipient {
+                return Err(DaoError::InvalidProposal);
+            }
+        }
+
         if proposal.status != ProposalStatus::Executed {
             Self::execute_proposal(env.clone(), proposal_id)?;
         }

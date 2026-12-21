@@ -61,6 +61,7 @@ export default function CommunityMap({
   const [forceMain, setForceMain] = useState(false);
   const [renderTier, setRenderTier] = useState("canvas2d");
   const [degradedMap, setDegradedMap] = useState(false);
+  const [tierReady, setTierReady] = useState(false);
   const viewportOwnerRef = useRef(viewState);
   const [mapStatus, setMapStatus] = useState("operational"); // 'operational' | 'updating' | 'anomaly'
   const [statusMessage, setStatusMessage] = useState(null);
@@ -171,11 +172,13 @@ export default function CommunityMap({
       setRenderTier(decision.tier);
       setDegradedMap(decision.degraded || decision.tier === "canvas2d");
       if (decision.tier === "canvas2d") setForceMain(true);
+      setTierReady(true);
     }).catch(() => {
       if (!cancelled) {
         setRenderTier("canvas2d");
         setDegradedMap(true);
         setForceMain(true);
+        setTierReady(true);
       }
     });
     return () => {
@@ -185,7 +188,7 @@ export default function CommunityMap({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!hasOverlay || !canvas) return undefined;
+    if (!tierReady || !hasOverlay || !canvas) return undefined;
     const mapboxMgr = getMapboxManager();
     let renderer = rendererRef.current;
     if (rendererCanvasRef.current !== canvas) {
@@ -231,7 +234,7 @@ export default function CommunityMap({
         }
       });
     };
-  }, [hasOverlay, mountKey, forceMain]);
+  }, [hasOverlay, mountKey, forceMain, tierReady]);
 
   useEffect(() => {
     rendererRef.current?.setOverlays(overlays ?? []);

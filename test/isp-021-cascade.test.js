@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { identifyCascadeHop, reconcileCascadeStatus, cascadeError } from "../src/lib/grantCascade.ts";
 import { parseMultiContractEvents, eventIdentityKey } from "../server/indexer/eventIdentity.ts";
 import { requireCascadeContractIds } from "../src/lib/env.ts";
@@ -38,5 +39,12 @@ describe("ISP-021 cascade authorization and history", () => {
     expect(names).toEqual(expect.arrayContaining(["aegis_vault", "emergency_vault", "helphone_dao", "maintainer_vault"]));
     const dao = manifest.find((c) => c.crateName === "helphone_dao");
     expect(dao.functions.some((fn) => fn.name === "execute_grant_cascade")).toBe(true);
+  });
+
+  it("binds cascade payout args to an attached maintainer grant", () => {
+    const source = readFileSync(new URL("../contracts/helphone_dao/src/lib.rs", import.meta.url), "utf8");
+    expect(source).toMatch(/sustainability::get_grant\(&env, proposal_id\)/);
+    expect(source).toMatch(/grant\.maintainer != recipient/);
+    expect(source).toMatch(/grant\.amount != amount/);
   });
 });
