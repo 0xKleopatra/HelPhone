@@ -11,6 +11,9 @@ import { BoundedLedgerQueue, shouldPausePolling, resumeJitterMs } from './bounde
 import { parseMultiContractEvents } from './eventIdentity.ts';
 import { patchOpsSnapshot } from '../opsMetrics.ts';
 import { getStats } from '../db/connection.ts';
+import { loadAuditOffset, streamerLagMs } from './auditStreamer.js';
+import { evaluateReliabilityAlerts, sendOperationalAlert, shouldEmitReliabilityAlert } from '../lib/alertWebhook.ts';
+import { getOpsSnapshot } from '../opsMetrics.ts';
 
 export interface IndexerConfig {
   rpcUrl: string;
@@ -157,11 +160,23 @@ export async function startIndexer(config: IndexerConfig): Promise<void> {
     try {
       const stats = typeof getStats === 'function' ? getStats() : { active: 0, maxConnections: 20, waiting: 0 };
       const utilization = stats.maxConnections ? stats.active / stats.maxConnections : 0;
+      let streamerLag: number | null = null;
+      try {
+        const offset = await loadAuditOffset((sql: string, params?: unknown[]) => dbPool.query(sql, params));
+        streamerLag = streamerLagMs(offset?.updated_at);
+        patchOpsSnapshot((ops) => {
+          ops.streamer.lagMs = streamerLag;
+          ops.streamer.offset = offset?.last_ledger != null ? String(offset.last_ledger) : null;
+        });
+      } catch {
+        streamerLag = null;
+      }
       const pause = shouldPausePolling({
         queueDepth: queue.depth,
         maxQueue: queue.maxQueue,
         poolUtilization: utilization,
         poolPressureThreshold,
+        streamerLagMs: streamerLag,
       });
       patchOpsSnapshot((ops) => {
         ops.indexer.queueDepth = queue.depth;
@@ -212,6 +227,14 @@ export async function startIndexer(config: IndexerConfig): Promise<void> {
         const lastEvent = ledgerEvents[ledgerEvents.length - 1] as { ledgerClosedAt?: string };
         const lag = indexerLagSeconds(lastEvent?.ledgerClosedAt);
         if (lag !== null) observeLink('indexer.lag', lag);
+      }
+
+      const alerts = evaluateReliabilityAlerts(getOpsSnapshot());
+      for (const alert of alerts) {
+        if (!shouldEmitReliabilityAlert(alert.rule)) continue;
+        void sendOperationalAlert(alert).catch((err) => {
+          console.error('[Indexer] reliability alert delivery failed', err);
+        });
       }
     } catch (error) {
       console.error('[Indexer] Error in indexer loop:', error);

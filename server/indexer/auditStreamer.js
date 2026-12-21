@@ -142,6 +142,8 @@ export class ContractEventStreamer {
     normalize = normalizeContractEvent,
     onError = () => {},
     attributionSecret = null,
+    query = null,
+    consumerId = "audit-streamer",
   } = {}) {
     if (typeof fetchEvents !== "function") throw new Error("fetchEvents function is required");
     this.fetchEvents = fetchEvents;
@@ -151,8 +153,20 @@ export class ContractEventStreamer {
     this.normalize = normalize;
     this.attributionSecret = attributionSecret;
     this.onError = onError;
+    this.query = query;
+    this.consumerId = consumerId;
     this.timer = null;
     this.running = false;
+    this.offsetLoaded = false;
+  }
+
+  async restoreOffset() {
+    if (!this.query || this.offsetLoaded) return;
+    const offset = await loadAuditOffset(this.query, this.consumerId);
+    if (offset?.last_ledger) {
+      this.cursor = `${offset.last_ledger}:${offset.last_tx_hash || ""}:${offset.last_event_index ?? 0}`;
+    }
+    this.offsetLoaded = true;
   }
 
   async poll() {
@@ -160,14 +174,24 @@ export class ContractEventStreamer {
     this.running = true;
     let appended = 0;
     try {
+      await this.restoreOffset();
       const batch = await this.fetchEvents({ cursor: this.cursor });
       const events = Array.isArray(batch) ? batch : batch.events || [];
+      let lastOffset = null;
       for (const raw of events) {
         const normalized = this.normalize(raw, { attributionSecret: this.attributionSecret });
         if (await this.sink.append(normalized)) appended++;
         this.cursor = raw.cursor || raw.pagingToken || normalized.id;
+        lastOffset = {
+          last_ledger: Number(raw.ledger ?? raw.ledgerSeq ?? raw.ledger_seq ?? 0),
+          last_tx_hash: raw.txHash || raw.transactionHash || raw.tx_hash || null,
+          last_event_index: Number.isInteger(raw.eventIndex) ? raw.eventIndex : (raw.event_index ?? null),
+        };
       }
       if (!Array.isArray(batch) && batch.cursor) this.cursor = batch.cursor;
+      if (this.query && lastOffset) {
+        await persistAuditOffset(this.query, lastOffset, this.consumerId);
+      }
       return { appended, cursor: this.cursor };
     } catch (err) {
       this.onError(err);

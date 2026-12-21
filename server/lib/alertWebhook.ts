@@ -64,6 +64,15 @@ export function evaluateReliabilityAlerts(snapshot: {
   return alerts;
 }
 
+const lastAlertAt = new Map<string, number>();
+
+export function shouldEmitReliabilityAlert(rule: string, now = Date.now(), cooldownMs = 5 * 60_000): boolean {
+  const previous = lastAlertAt.get(rule) ?? 0;
+  if (now - previous < cooldownMs) return false;
+  lastAlertAt.set(rule, now);
+  return true;
+}
+
 /** Deliver a deliberately metadata-only operational alert. */
 export async function sendOperationalAlert(
   alert: OperationalAlert,

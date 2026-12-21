@@ -15,6 +15,20 @@ export interface PersistableEvent {
 
 export interface Queryable {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number }>;
+  acquire?: () => Promise<Queryable>;
+  release?: (client: Queryable) => void;
+}
+
+async function withDedicatedClient<T>(client: Queryable, fn: (dedicated: Queryable) => Promise<T>): Promise<T> {
+  if (typeof client.acquire === "function" && typeof client.release === "function") {
+    const dedicated = await client.acquire();
+    try {
+      return await fn(dedicated);
+    } finally {
+      client.release(dedicated);
+    }
+  }
+  return fn(client);
 }
 
 const INSERT_SQL = `
@@ -55,27 +69,29 @@ export async function persistLedgerBatch(
     data.push(JSON.stringify(event.data ?? null));
   }
 
-  await client.query("BEGIN");
-  try {
-    const result = await client.query(INSERT_SQL, [
-      eventTypes,
-      contractIds,
-      ledgers,
-      hashes,
-      indexes,
-      topics,
-      data,
-    ]);
-    await client.query("COMMIT");
-    return { attempted: events.length, insertedHint: result.rowCount ?? events.length };
-  } catch (err) {
+  return withDedicatedClient(client, async (dedicated) => {
+    await dedicated.query("BEGIN");
     try {
-      await client.query("ROLLBACK");
-    } catch {
-      // keep original error
+      const result = await dedicated.query(INSERT_SQL, [
+        eventTypes,
+        contractIds,
+        ledgers,
+        hashes,
+        indexes,
+        topics,
+        data,
+      ]);
+      await dedicated.query("COMMIT");
+      return { attempted: events.length, insertedHint: result.rowCount ?? events.length };
+    } catch (err) {
+      try {
+        await dedicated.query("ROLLBACK");
+      } catch {
+        // keep original error
+      }
+      throw err;
     }
-    throw err;
-  }
+  });
 }
 
 export function groupEventsByLedger<T extends { ledgerSeq: number }>(events: T[]): Map<number, T[]> {

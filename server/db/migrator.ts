@@ -371,6 +371,14 @@ export async function runMigrationsAtStartup(options: Omit<RunMigrationsOptions,
       report.error = report.error ? `${report.error}; ${message}` : message;
       console.error('[migrate] ' + message);
     }
+    try {
+      const parent = await partitioning.inspectPartitionParent(query);
+      if (parent && parent.relkind !== 'p') {
+        console.error('[migrate] event_index is not partitioned; live inserts continue on the parent table. Convert to monthly RANGE partitions in a maintenance window before relying on partition pruning.');
+      }
+    } catch {
+      // Parent inspection is best-effort when catalog queries are unavailable.
+    }
   } catch (err) {
     console.error('[migrate] partition validation skipped or failed:', err instanceof Error ? err.message : err);
   }

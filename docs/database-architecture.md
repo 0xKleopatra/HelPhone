@@ -47,7 +47,7 @@ The runtime pool is `server/db/poolManager.ts` loaded through `server/db/connect
 
 - The indexer daemon uses a bounded in-memory ledger queue. Already-fetched ledgers are not truncated. Polling pauses on queue capacity, pool pressure, or audit-streamer lag, then resumes with jitter.
 - Events persist per ledger with one `UNNEST` insert and identity `(ledger_seq, tx_hash, event_index)`.
-- `ensureUpcomingMonthlyPartitions()` records the current month plus the next two months in `event_index_partition_registry`. Startup validation fails loudly if a required registry row is missing. Existing tables are not dropped or recreated.
+- `ensureUpcomingMonthlyPartitions()` records the current month plus the next two months in `event_index_partition_registry`. When `event_index` is already a RANGE parent on `created_at`, it also issues `CREATE TABLE IF NOT EXISTS ... PARTITION OF` for those windows. Startup validation fails loudly if a required child partition or registry row is missing. Existing tables are not dropped or recreated. If `event_index` is still unpartitioned, boot logs that conversion remains a maintenance-window task.
 - Partition maintenance runs with the existing `DB_MAINTENANCE_ENABLED` scheduler and `DB_MAINTENANCE_WINDOW_START_UTC` / `END` window (default 02:00–05:00 UTC).
 - Recovery: re-run migrator startup validation, insert missing registry rows, then backfill from `indexer_cursor` without rewriting historical partitions.
 - Audit streaming persists offsets in `audit_stream_offsets`. Redis Pub/Sub remains a live notification path, not durable storage.

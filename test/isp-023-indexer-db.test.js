@@ -38,6 +38,35 @@ describe("ISP-023 indexer and database reliability", () => {
     await persistLedgerBatch(client, events);
     expect(calls.some((c) => /UNNEST/.test(c.sql))).toBe(true);
     expect(calls.filter((c) => /INSERT INTO event_index/.test(c.sql))).toHaveLength(1);
+    expect(calls.map((c) => c.sql)).toEqual(expect.arrayContaining(["BEGIN", "COMMIT"]));
+  });
+
+  it("keeps BEGIN/INSERT/COMMIT on one dedicated pooled client", async () => {
+    const dedicatedCalls = [];
+    const dedicated = {
+      async query(sql, params) {
+        dedicatedCalls.push({ sql, params });
+        return { rows: [], rowCount: 1 };
+      },
+    };
+    const pool = {
+      released: false,
+      async query() {
+        throw new Error("pool.query must not run transactional statements");
+      },
+      async acquire() {
+        return dedicated;
+      },
+      release() {
+        this.released = true;
+      },
+    };
+    await persistLedgerBatch(pool, [
+      { eventType: "grant_cascade", contractId: "C1", ledgerSeq: 4, txHash: "t", eventIndex: 0, topics: [], data: {} },
+    ]);
+    expect(dedicatedCalls.map((c) => c.sql)[0]).toBe("BEGIN");
+    expect(dedicatedCalls.some((c) => /UNNEST/.test(c.sql))).toBe(true);
+    expect(pool.released).toBe(true);
   });
 
   it("prepares the next two monthly partition windows", () => {
