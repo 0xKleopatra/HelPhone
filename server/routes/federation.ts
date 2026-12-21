@@ -31,6 +31,14 @@ import { parseFederatedEvent } from '../indexer/parser.js'
 import { recordHistoryEvent } from './history.js'
 import { localCrdtStore } from './sync.js'
 import { recordDispatchShed } from '../indexer/auditStreamer.js'
+import { parseOrReject } from '../middleware/validate.ts'
+import {
+  crdtDeltaEnvelopeSchema,
+  overloadEnvelopeSchema,
+  revokeIdentitySchema,
+  settlementSchema,
+  trustBundleGossipSchema,
+} from '../schemas/index.ts'
 import {
   issueCrossInstanceIou,
   netCrossInstanceIous,
@@ -357,10 +365,9 @@ export function createFederationRouter(options: FederationRouterOptions = {}) {
 
   router.post('/trust-bundle/gossip', async (req: Request, res: Response) => {
     try {
-      const incomingBundle: TrustBundle = req.body?.trustBundle
-      if (!incomingBundle || !incomingBundle.instanceId) {
-        return res.status(400).json({ success: false, error: 'Missing or malformed trustBundle' })
-      }
+      const input = parseOrReject(res, trustBundleGossipSchema, req.body ?? {})
+      if (!input) return
+      const incomingBundle = input.data.trustBundle as unknown as TrustBundle
 
       const existing = peerTrustBundles.get(incomingBundle.instanceId)
       if (existing && incomingBundle.rotationCounter < existing.rotationCounter) {
@@ -474,10 +481,9 @@ export function createFederationRouter(options: FederationRouterOptions = {}) {
 
   router.post('/sync', async (req: Request, res: Response) => {
     try {
-      const envelope: FederatedEnvelope = req.body?.envelope
-      if (!envelope || envelope.payloadType !== 'crdt_delta') {
-        return res.status(400).json({ success: false, error: 'Invalid or missing crdt_delta envelope' })
-      }
+      const input = parseOrReject(res, crdtDeltaEnvelopeSchema, req.body ?? {})
+      if (!input) return
+      const envelope = input.data.envelope as unknown as FederatedEnvelope
       const auth = authorizeInbound(envelope)
       if ('status' in auth) {
         return res.status(auth.status).json({ success: false, error: auth.error })
@@ -528,28 +534,28 @@ export function createFederationRouter(options: FederationRouterOptions = {}) {
 
   router.post('/settlement', async (req: Request, res: Response) => {
     try {
-      const { action, incidentId, debtorInstance, creditorInstance, stroops, defaultReason } = req.body || {}
+      const input = parseOrReject(res, settlementSchema, req.body ?? {})
+      if (!input) return
+      const body = input.data
 
-      if (action === 'issue') {
-        if (!incidentId || !debtorInstance || !creditorInstance || !stroops) {
-          return res.status(400).json({ success: false, error: 'Missing IOU creation fields' })
-        }
+      if (body.action === 'issue') {
+        const { incidentId, debtorInstance, creditorInstance, stroops } = body
         const iou = issueCrossInstanceIou({
           incidentId,
           debtorInstance,
           creditorInstance,
-          stroops: Number(stroops),
+          stroops,
         })
         iouStore.set(iou.iouId, iou)
         return res.json({ success: true, message: 'Cross-instance IOU issued', iou })
       }
 
-      if (action === 'net') {
+      if (body.action === 'net') {
         const ious = [...iouStore.values()]
         const { netResult, updatedIous } = netCrossInstanceIous(
           ious,
-          debtorInstance || instanceId,
-          creditorInstance || 'peer'
+          body.debtorInstance || instanceId,
+          body.creditorInstance || 'peer'
         )
         for (const u of updatedIous) {
           iouStore.set(u.iou.iouId, u)
@@ -557,17 +563,15 @@ export function createFederationRouter(options: FederationRouterOptions = {}) {
         return res.json({ success: true, netResult, remainingIous: updatedIous })
       }
 
-      if (action === 'escalate_default') {
-        const iou = iouStore.get(req.body?.iouId)
+      {
+        const iou = iouStore.get(body.iouId as string)
         if (!iou) {
           return res.status(404).json({ success: false, error: 'IOU not found' })
         }
-        const escalation = escalateUnpaidIouToDao(iou, defaultReason)
+        const escalation = escalateUnpaidIouToDao(iou, body.defaultReason as string)
         iouStore.set(escalation.iou.iouId, escalation.iou)
         return res.json({ success: true, message: 'Defaulted IOU escalated to DAO proposal', escalation })
       }
-
-      res.status(400).json({ success: false, error: `Unknown action: ${action}` })
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message })
     }
@@ -578,10 +582,9 @@ export function createFederationRouter(options: FederationRouterOptions = {}) {
   /** Receive a signed shed signal from a peer. Same trust checks as any receive. */
   router.post('/overload', async (req: Request, res: Response) => {
     try {
-      const envelope: FederatedEnvelope = req.body?.envelope
-      if (!envelope || envelope.payloadType !== 'overload') {
-        return res.status(400).json({ success: false, error: 'Invalid or missing overload envelope' })
-      }
+      const input = parseOrReject(res, overloadEnvelopeSchema, req.body ?? {})
+      if (!input) return
+      const envelope = input.data.envelope as unknown as FederatedEnvelope
       const auth = authorizeInbound(envelope)
       if ('status' in auth) {
         return res.status(auth.status).json({ success: false, error: auth.error })
@@ -660,10 +663,9 @@ export function createFederationRouter(options: FederationRouterOptions = {}) {
 
   // Helper for test drills: revoke identity locally
   router.post('/test/revoke-identity', (req: Request, res: Response) => {
-    const { identity } = req.body || {}
-    if (!identity) {
-      return res.status(400).json({ error: 'identity required' })
-    }
+    const input = parseOrReject(res, revokeIdentitySchema, req.body ?? {})
+    if (!input) return
+    const { identity } = input.data
     if (!localRevocations.has(identity)) {
       // A revocation changes trust state: rotate the counter so in-flight
       // envelopes signed under the previous root are superseded too.

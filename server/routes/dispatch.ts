@@ -9,7 +9,6 @@
 
 import { Router } from 'express'
 import type { Request, Response } from 'express'
-import { z } from 'zod'
 import {
   deriveKeyIdFromPublicKey,
   isEncryptedEnvelope,
@@ -27,60 +26,41 @@ import { antiSpoofConfigFromEnv } from '../lib/runtimeConfig.js'
 import { getRedis } from '../lib/redis.js'
 import { buildOpenTodaySlice } from '../lib/openTodaySlice.ts'
 import { haversineKm } from '../lib/geo.ts'
-import { INCIDENT_STATUS, INCIDENT_STATUS_VALUES } from '../../src/lib/field/statusVocabulary.js'
+import { INCIDENT_STATUS } from '../../src/lib/field/statusVocabulary.js'
 import { loadDispatchConfig, type DispatchConfig } from '../lib/dispatchConfig.ts'
 import { recordDispatchShed } from '../indexer/auditStreamer.js'
+import { parseOrReject, sendValidationError } from '../middleware/validate.ts'
+import {
+  SOS_KEY_RE,
+  ackSchema,
+  assignSchema,
+  auditSchema,
+  createIncidentSchema,
+  federatedAckSchema,
+  federatedOriginateSchema,
+  incidentListQuerySchema,
+  keyRegistrationSchema,
+  payloadParamsSchema,
+  sosIntakeSchema,
+  type ValidationIssue,
+} from '../schemas/index.ts'
 import {
   WalletRequestLimiter,
   abuseMetricFamilies,
   walletOfRequest,
 } from '../middleware/rateLimiter.ts'
 
-// ── Zod Schemas for Incident REST surface ───────────────────────────────────
+// ── Request validation (#1078) ──────────────────────────────────────────────
+// Schemas live in server/schemas/ (one module per resource). The incident
+// surface keeps its documented 422 status (swagger.json, GraphQL ValidationError,
+// SOS offline queue); the other dispatch routes use the default 400.
+const INCIDENT_VALIDATION = { status: 422 } as const
 
-const prioritySchema = z.enum(['low', 'normal', 'high', 'critical'])
-const statusSchema = z.enum(INCIDENT_STATUS_VALUES)
-const locationSchema = z.object({
-  lat: z.number().min(-90).max(90),
-  lng: z.number().min(-180).max(180),
-})
-
-const createIncidentSchema = z.object({
-  id: z.string().min(3).max(64).optional(),
-  status: statusSchema.optional(),
-  priority: prioritySchema.optional(),
-  location: locationSchema,
-})
-
-const assignSchema = z.object({
-  responderId: z.string().min(1),
-  expectedVersion: z.number().int().positive().optional(),
-})
-
-const ackSchema = z.object({
-  expectedVersion: z.number().int().positive().optional(),
-})
-
-// Hardware SOS intake (#941). The key is the client's 10 s bucket: sos-<bucket>.
-const SOS_KEY_RE = /^sos-(\d{1,15})$/
 /** Auto-dispatch (no operator confirm) only within this radius of an unresolved incident. */
 const SOS_AUTO_DISPATCH_KM = 0.5
-const sosIntakeSchema = z.object({
-  idempotencyKey: z.string().regex(SOS_KEY_RE),
-  source: z.string().max(32).optional(),
-  force: z.boolean().default(false),
-  location: locationSchema.optional(),
-})
 
-function issuesOf(error: z.ZodError) {
-  return error.issues.map((issue) => ({
-    path: issue.path.join('.') || 'body',
-    message: issue.message,
-  }))
-}
-
-function validationResponse(res: Response, issues: Array<{ path: string; message: string }>) {
-  return res.status(422).json({ error: 'validation_failed', issues })
+function validationResponse(res: Response, issues: ValidationIssue[]) {
+  return sendValidationError(res, issues, INCIDENT_VALIDATION)
 }
 
 function conflictResponse(res: Response, serverVersion: number, mergeProposal: Record<string, unknown>) {
@@ -100,9 +80,6 @@ function overloadedResponse(res: Response, retryAfterSeconds: number) {
 
 // ── Encrypted Emergency Payload Relay ──────────────────────────────────────
 
-const REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
-const WALLET_RE = /^[A-Za-z0-9_]{8,64}$/
-const PUBLIC_KEY_RE = /^04[0-9a-fA-F]{128}$/
 
 const MAX_STORED_REQUESTS = 10_000
 const MAX_ENVELOPES_PER_REQUEST = 32
@@ -454,14 +431,10 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
   })
 
   api.post('/audit', (req: Request, res: Response) => {
-    const type = typeof req.body?.type === 'string' ? req.body.type : 'unknown'
-    if (type === 'disclosure_consent') {
-      const step = Number(req.body?.step ?? 0)
-      const scope = typeof req.body?.scope === 'string' ? req.body.scope : 'unknown'
-      antiSpoof.audit({ type: 'disclosure_consent', step, scope })
-      return res.json({ ok: true })
-    }
-    return res.status(400).json({ ok: false, error: 'unsupported_audit_type' })
+    const input = parseOrReject(res, auditSchema, req.body ?? {}, { error: 'unsupported_audit_type' })
+    if (!input) return
+    antiSpoof.audit(input.data)
+    return res.json({ ok: true })
   })
 
   // ── Actionable slice for rapid join (<20s, <1MB) ─────────────────────
@@ -478,9 +451,6 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
       res.status(503).json({ success: false, error: 'Encrypted dispatch is disabled.' })
       return
     }
-    const wallet = typeof req.body?.wallet === 'string' ? req.body.wallet.trim() : ''
-    const publicKey = typeof req.body?.publicKey === 'string' ? req.body.publicKey.trim() : ''
-
     const forbidden = findForbiddenBodyKey(req.body)
     if (forbidden) {
       counters.rejectedPlaintext += 1
@@ -490,16 +460,11 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
       })
       return
     }
-    if (!WALLET_RE.test(wallet)) {
-      res.status(400).json({ success: false, error: 'A valid wallet address is required.' })
-      return
-    }
-    if (!PUBLIC_KEY_RE.test(publicKey)) {
-      res
-        .status(400)
-        .json({ success: false, error: 'publicKey must be an uncompressed P-256 point (04 + 128 hex).' })
-      return
-    }
+    // After the plaintext refusal: a body carrying private key material must be
+    // counted and refused as such, not reported as a schema error.
+    const input = parseOrReject(res, keyRegistrationSchema, req.body ?? {})
+    if (!input) return
+    const { wallet, publicKey } = input.data
     let keyId: string
     try {
       keyId = await deriveKeyIdFromPublicKey(publicKey)
@@ -531,11 +496,9 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
       res.status(503).json({ success: false, error: 'Encrypted dispatch is disabled.' })
       return
     }
-    const requestId = String(req.params.requestId ?? '')
-    if (!REQUEST_ID_RE.test(requestId)) {
-      res.status(400).json({ success: false, error: 'requestId must be a positive integer.' })
-      return
-    }
+    const params = parseOrReject(res, payloadParamsSchema, req.params, { root: 'params' })
+    if (!params) return
+    const { requestId } = params.data
     if (!limiter.allow(req.ip ?? 'unknown')) {
       counters.rateLimited += 1
       res.set('Retry-After', String(Math.ceil(WRITE_RATE_WINDOW_MS / 1000)))
@@ -615,11 +578,9 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
   })
 
   api.get('/payload/:requestId', (req: Request, res: Response) => {
-    const requestId = String(req.params.requestId ?? '')
-    if (!REQUEST_ID_RE.test(requestId)) {
-      res.status(400).json({ success: false, error: 'requestId must be a positive integer.' })
-      return
-    }
+    const params = parseOrReject(res, payloadParamsSchema, req.params, { root: 'params' })
+    if (!params) return
+    const { requestId } = params.data
     counters.reads += 1
     const envelopes = store.getEnvelopes(requestId)
     res.set('Cache-Control', 'no-store').json({ success: true, requestId, envelopes })
@@ -637,12 +598,9 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
   }>()
 
   api.post('/ack', (req: Request, res: Response) => {
-    const { incidentId, incident_id, responder, sourceInstance } = req.body || {}
-    const id = incidentId || incident_id
-    if (!id) {
-      res.status(400).json({ success: false, error: 'incidentId is required' })
-      return
-    }
+    const ack = parseOrReject(res, federatedAckSchema, req.body ?? {})
+    if (!ack) return
+    const { incidentId: id, responder, sourceInstance } = ack.data
 
     const existing = federatedDispatches.get(id)
     if (existing) {
@@ -688,10 +646,8 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
       res.status(503).json({ success: false, error: 'Encrypted dispatch is disabled.' })
       return
     }
-    const parsed = sosIntakeSchema.safeParse(req.body)
-    if (!parsed.success) {
-      return validationResponse(res, issuesOf(parsed.error))
-    }
+    const parsed = parseOrReject(res, sosIntakeSchema, req.body ?? {}, INCIDENT_VALIDATION)
+    if (!parsed) return
     const { idempotencyKey, force, location } = parsed.data
     const bucket = SOS_KEY_RE.exec(idempotencyKey)?.[1] ?? ''
     const incidentId = `SOS-${bucket}`
@@ -735,8 +691,10 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
     }
 
     if (req.query.limit || req.query.cursor) {
-      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20))
-      const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : null
+      const query = parseOrReject(res, incidentListQuerySchema, req.query, { root: 'query' })
+      if (!query) return
+      const { limit } = query.data
+      const cursor = query.data.cursor ?? null
       const page = domainStore.listIncidents(limit, cursor)
       return res.set('Cache-Control', 'no-store').json({
         incidents: page.items,
@@ -766,10 +724,8 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
     }
 
     if (req.body?.location) {
-      const parsed = createIncidentSchema.safeParse(req.body)
-      if (!parsed.success) {
-        return validationResponse(res, issuesOf(parsed.error))
-      }
+      const parsed = parseOrReject(res, createIncidentSchema, req.body, INCIDENT_VALIDATION)
+      if (!parsed) return
       const antiSpoofCfg = antiSpoofConfigFromEnv(process.env)
       if (antiSpoofCfg.enabled && req.body?.proof) {
         const gate = await antiSpoof.verifyRequestGate({
@@ -798,16 +754,9 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
     }
 
     // Federated dispatch origination
-    const { incident_id, incidentId, responder, target_instance, targetInstance } = req.body || {}
-    const incId = incident_id || incidentId
-    const target = target_instance || targetInstance
-
-    if (!incId) {
-      return res.status(400).json({ success: false, error: 'incident_id is required' })
-    }
-    if (!responder) {
-      return res.status(400).json({ success: false, error: 'responder is required' })
-    }
+    const origin = parseOrReject(res, federatedOriginateSchema, req.body ?? {})
+    if (!origin) return
+    const { incidentId: incId, responder, targetInstance: target } = origin.data
 
     if (!target) {
       return res.status(404).json({ success: false, error: `Unknown incident ${incId}: local responders only` })
@@ -854,10 +803,8 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
   })
 
   api.post('/:id/assign', async (req: Request, res: Response) => {
-    const parsed = assignSchema.safeParse(req.body)
-    if (!parsed.success) {
-      return validationResponse(res, issuesOf(parsed.error))
-    }
+    const parsed = parseOrReject(res, assignSchema, req.body ?? {}, INCIDENT_VALIDATION)
+    if (!parsed) return
     const antiSpoofCfg = antiSpoofConfigFromEnv(process.env)
     if (antiSpoofCfg.enabled && req.body?.proof) {
       const gate = await antiSpoof.verifyRequestGate({
@@ -896,10 +843,8 @@ export function createDispatchRouters(opts: DispatchRouterOptions = {}) {
   })
 
   api.post('/:id/ack', (req: Request, res: Response) => {
-    const parsed = ackSchema.safeParse(req.body)
-    if (!parsed.success) {
-      return validationResponse(res, issuesOf(parsed.error))
-    }
+    const parsed = parseOrReject(res, ackSchema, req.body ?? {}, INCIDENT_VALIDATION)
+    if (!parsed) return
     try {
       const incident = domainStore.acknowledge(req.params.id, parsed.data.expectedVersion)
       invalidateIncident(req.params.id)
