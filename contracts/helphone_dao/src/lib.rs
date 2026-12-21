@@ -59,6 +59,9 @@ pub enum DataKey {
     CascadeVaults,
     /// Per-proposal cascade execution state so a grant cascade cannot be double-executed.
     CascadeExecuted(u64),
+    /// Set before cascade-driven `execute_proposal` so the sustainability rail
+    /// does not also pay the same FundAllocation from the DAO reserve.
+    CascadeIntent(u64),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -708,7 +711,11 @@ impl HelPhoneDao {
 
         // Grant proposals pay out immediately when the reserve covers them;
         // otherwise the grant stays Pending for a later `disburse_grant`.
-        if sustainability::get_grant(&env, proposal_id).is_some() {
+        // Cascade payouts use the Aegis rail instead, so skip the reserve
+        // transfer when this proposal is already committed to a cascade.
+        if sustainability::get_grant(&env, proposal_id).is_some()
+            && !env.storage().persistent().has(&DataKey::CascadeIntent(proposal_id))
+        {
             match sustainability::disburse(&env, proposal_id) {
                 Ok(_) | Err(DaoError::InsufficientReserve) => {}
                 Err(e) => return Err(e),
@@ -1012,6 +1019,11 @@ impl HelPhoneDao {
             .ok_or(DaoError::ProposalNotFound)?;
         if proposal.status != ProposalStatus::Executed {
             return Err(DaoError::NotPassed);
+        }
+        if env.storage().persistent().has(&DataKey::CascadeIntent(proposal_id))
+            || env.storage().persistent().has(&DataKey::CascadeExecuted(proposal_id))
+        {
+            return Err(DaoError::CascadeAlreadyExecuted);
         }
         sustainability::disburse(&env, proposal_id)
     }
@@ -1623,6 +1635,9 @@ impl HelPhoneDao {
         // Callers cannot redirect a passed FundAllocation to a different
         // recipient or inflate the approved amount.
         if let Some(grant) = sustainability::get_grant(&env, proposal_id) {
+            if grant.status == sustainability::GrantStatus::Disbursed {
+                return Err(DaoError::GrantAlreadyDisbursed);
+            }
             if grant.amount != amount {
                 return Err(DaoError::InvalidAmount);
             }
@@ -1630,6 +1645,27 @@ impl HelPhoneDao {
                 return Err(DaoError::InvalidProposal);
             }
         }
+
+        let aegis_emergency: Option<Address> = env.invoke_contract(
+            &vaults.aegis_vault,
+            &Symbol::new(&env, "get_emergency_vault"),
+            SorobanVec::new(&env),
+        );
+        if aegis_emergency != Some(vaults.emergency_vault.clone()) {
+            return Err(DaoError::CascadeNotConfigured);
+        }
+        let emergency_maintainer: Option<Address> = env.invoke_contract(
+            &vaults.emergency_vault,
+            &Symbol::new(&env, "get_maintainer_vault"),
+            SorobanVec::new(&env),
+        );
+        if emergency_maintainer != Some(vaults.maintainer_vault.clone()) {
+            return Err(DaoError::CascadeNotConfigured);
+        }
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::CascadeIntent(proposal_id), &true);
 
         if proposal.status != ProposalStatus::Executed {
             Self::execute_proposal(env.clone(), proposal_id)?;

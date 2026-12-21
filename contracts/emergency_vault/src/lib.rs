@@ -265,6 +265,14 @@ impl EmergencyVault {
         env.storage().instance().get(&DataKey::Admin)
     }
 
+    pub fn get_aegis_vault(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::AegisVault)
+    }
+
+    pub fn get_maintainer_vault(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::MaintainerVault)
+    }
+
     pub fn transfer_admin(
         env: Env,
         current_admin: Address,

@@ -451,6 +451,8 @@ Authorization signers:
 - Nested hops use contract-invoker authorization. Signing the outer envelope does not by itself satisfy a nested address credential the wallet cannot sign; the client fails closed with a typed `wallet_auth_entry` error.
 - Admin authorization is limited to configure / upgrade / transfer_admin. There is no blanket admin path for disbursement.
 - When Aegis privacy is enabled, `release_dao_grant` requires a valid ZK proof. Empty proofs fail closed.
+- `execute_grant_cascade` checks that Aegis and Emergency are configured with the same downstream vault addresses stored on the DAO.
+- A `FundAllocation` with an attached maintainer grant uses either the sustainability reserve rail or the Aegis cascade rail, not both. Cascade intent blocks `disburse_grant`; an already disbursed grant cannot enter the cascade.
 
 TTL: cascade storage uses instance/persistent entries already covered by the rent renewer. After renewal, clients must not reuse a footprint cached before the TTL extension.
 

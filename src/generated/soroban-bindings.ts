@@ -336,6 +336,16 @@ export const sorobanBindings = [
         "returnType": "Option<Address>"
       },
       {
+        "name": "get_aegis_vault",
+        "params": [],
+        "returnType": "Option<Address>"
+      },
+      {
+        "name": "get_maintainer_vault",
+        "params": [],
+        "returnType": "Option<Address>"
+      },
+      {
         "name": "get_payout_receipt",
         "params": [
           "proposal_id",

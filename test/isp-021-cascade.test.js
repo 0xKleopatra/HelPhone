@@ -47,4 +47,12 @@ describe("ISP-021 cascade authorization and history", () => {
     expect(source).toMatch(/grant\.maintainer != recipient/);
     expect(source).toMatch(/grant\.amount != amount/);
   });
+
+  it("keeps sustainability and cascade payout rails mutually exclusive", () => {
+    const source = readFileSync(new URL("../contracts/helphone_dao/src/lib.rs", import.meta.url), "utf8");
+    expect(source).toMatch(/CascadeIntent\(proposal_id\)/);
+    expect(source).toMatch(/GrantAlreadyDisbursed/);
+    expect(source).toMatch(/get_emergency_vault/);
+    expect(source).toMatch(/get_maintainer_vault/);
+  });
 });
