@@ -98,7 +98,7 @@ See `docs/onboarding-ladder.md` for the curriculum.
 ## Architecture (ADR follow-up actions)
 
 - [ ] Implement `teaching_bps` field in `contracts/helphone_dao/src/sustainability.rs` (ADR-015)
-- [ ] Complete `circuits/responder_credential/` Noir circuit (ADR-016)
+- [x] Complete `circuits/responder_credential/` Noir circuit (ADR-016) — issue #864
 - [ ] Composite partition key `(tenant_id, ledger_seq)` in `server/db/partitioning.js` (ADR-017)
 - [ ] Federation peer seed list storage key in `contracts/helphone_dao` (ADR-018)
 - [ ] `JurisdictionGate` halt mode in `server/db/connection.ts` (ADR-019, pending legal review)
