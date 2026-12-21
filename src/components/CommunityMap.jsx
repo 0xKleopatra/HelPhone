@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createOverlayRenderer } from "../lib/offscreenCanvas.ts";
+import { decideRenderTier } from "../lib/renderTier.ts";
 import { CrossRouteResourceManager, MapboxGLResourceManager } from "../lib/memoryLeakFixes.ts";
 import { DEFAULT_LONG_TASK_THRESHOLDS, LongTaskMonitor } from "../lib/mainThreadOptimization.ts";
 import ClusteredMapLayer from "./ClusteredMapLayer.jsx";
@@ -58,11 +59,41 @@ export default function CommunityMap({
   // remount a fresh one in main-thread mode if the worker dies.
   const [mountKey, setMountKey] = useState(0);
   const [forceMain, setForceMain] = useState(false);
+  const [renderTier, setRenderTier] = useState("canvas2d");
+  const [degradedMap, setDegradedMap] = useState(false);
+  const viewportOwnerRef = useRef(viewState);
   const [mapStatus, setMapStatus] = useState("operational"); // 'operational' | 'updating' | 'anomaly'
   const [statusMessage, setStatusMessage] = useState(null);
   const hasOverlay = overlays !== undefined;
   // Gate all SVG/SMIL/canvas animations when reduced motion is preferred (#1102).
   const reduced = useReducedMotion();
+
+  useEffect(() => {
+    if (!mapInstance || typeof mapInstance.getCanvas !== "function") return undefined;
+    const canvas = mapInstance.getCanvas();
+    const onLost = (event) => {
+      event?.preventDefault?.();
+      setDegradedMap(true);
+      setMapStatus("updating");
+      setStatusMessage("Map graphics context lost. Restoring the base map before overlay pins.");
+    };
+    const onRestored = () => {
+      try {
+        mapInstance.resize?.();
+        mapInstance.triggerRepaint?.();
+      } catch {
+        // Base map restore is best-effort; viewport stays owned by CommunityMap.
+      }
+      setMapStatus("operational");
+      setStatusMessage(null);
+    };
+    canvas?.addEventListener?.("webglcontextlost", onLost);
+    canvas?.addEventListener?.("webglcontextrestored", onRestored);
+    return () => {
+      canvas?.removeEventListener?.("webglcontextlost", onLost);
+      canvas?.removeEventListener?.("webglcontextrestored", onRestored);
+    };
+  }, [mapInstance]);
 
   useEffect(() => {
     const mapboxMgr = getMapboxManager();
@@ -123,6 +154,36 @@ export default function CommunityMap({
   };
 
   useEffect(() => {
+    viewportOwnerRef.current = viewState;
+  }, [viewState]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    decideRenderTier({
+      canvas: canvasRef.current,
+      mapboxOwnsWebGl: Boolean(mapInstance),
+      forceWebGpuFailure: params?.get("forceWebGpuFailure") === "1",
+      forceTransferFailure: params?.get("forceTransferFailure") === "1",
+      forceWorkerFailure: params?.get("forceWorkerFailure") === "1",
+    }).then((decision) => {
+      if (cancelled) return;
+      setRenderTier(decision.tier);
+      setDegradedMap(decision.degraded || decision.tier === "canvas2d");
+      if (decision.tier === "canvas2d") setForceMain(true);
+    }).catch(() => {
+      if (!cancelled) {
+        setRenderTier("canvas2d");
+        setDegradedMap(true);
+        setForceMain(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mapInstance]);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!hasOverlay || !canvas) return undefined;
     const mapboxMgr = getMapboxManager();
@@ -143,6 +204,8 @@ export default function CommunityMap({
           onStats: (s) => statsRef.current?.(s),
           onError: () => {
             setForceMain(true);
+            setDegradedMap(true);
+            setRenderTier("canvas2d");
             setMountKey((k) => k + 1);
           },
         });
@@ -376,6 +439,26 @@ export default function CommunityMap({
           pointerEvents: "none",
         }}
       />
+    )}
+    {degradedMap && (
+      <div
+        role="status"
+        data-testid="map-degraded-mode"
+        data-render-tier={renderTier}
+        style={{
+          position: "absolute",
+          bottom: 10,
+          left: 10,
+          background: "rgba(35, 75, 78, 0.88)",
+          color: "#ECE0CC",
+          padding: "4px 8px",
+          borderRadius: 4,
+          fontSize: 11,
+          zIndex: 9,
+        }}
+      >
+        Simplified map mode ({renderTier})
+      </div>
     )}
     {statusMessage && (
       <div

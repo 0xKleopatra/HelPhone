@@ -3,6 +3,10 @@
  *
  * 1. RPC health inspector & failover selector (Soroban RPC endpoints)
  * 2. Network-class estimation & per-device OTel batch tunables (ISP-032)
+ *
+ * Rendering-tier failures are not network failures. Callers must keep map
+ * capability state separate from RPC quality so a WebGPU fallback cannot be
+ * read as "no responders" or trigger an automatic zoom change.
  */
 
 import type { EndpointHealth, NetworkQuality, RpcHealthSnapshot } from '../types/index';

@@ -106,3 +106,16 @@ WebGPU availability changes with each browser release. The code detects support 
   observable without a debugger.
 - Shared fixtures define the tolerance: at most 2 count-mismatch cells (f32 vs
   f64 boundary `floor()`), ≤ 0.05 px centroid error and ≤ 0.05 px radius error.
+
+## ISP-020 rendering resilience (2026-12-21)
+
+Capability detection now distinguishes API presence from operational use.
+`src/lib/renderTier.ts` selects **exactly one** overlay tier before first paint:
+
+1. WebGPU, only after a bounded adapter/device probe succeeds and the device is not memory/CPU constrained.
+2. Canvas-worker, only when OffscreenCanvas transfer and worker boot are operational.
+3. Main-thread Canvas2D as the final fallback.
+
+Mapbox GL already owns a WebGL context. Constrained devices (~2 GB RAM or ≤4 cores) skip WebGPU so accelerated paths do not compete with the base map. `CommunityMap` remains the viewport owner: fallback remounts the overlay canvas and does not reset zoom, pan, or selection. Cluster IDs are derived from cell membership (`src/lib/clusterIdentity.js`) so a tier switch cannot teleport a tapped cluster. Worker sandboxing stays enabled; `DataCloneError` or transfer failure falls back to main-thread rasterization without opening an unrestricted worker origin. Degraded mode is visible (`data-testid="map-degraded-mode"`). Network quality remains a separate state dimension from rendering capability.
+
+Device-lab / BrowserStack measurement is documented in `docs/device-lab-android.md` and is **pending hardware access**. No real-device FPS or fallback-latency numbers are claimed here.
