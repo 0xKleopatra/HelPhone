@@ -1,13 +1,14 @@
 import { useState } from "react";
-import { STROOPS, formatStroops, disbursementUsage } from "../lib/treasury";
+import { STROOPS, disbursementUsage } from "../lib/treasury";
+import { formatStroopsFloor } from "../lib/treasuryMath";
 
 const card = {
-  background: "#1c2c24",
+  background: "var(--hp-forest)",
   borderRadius: "16px",
   border: "1px solid rgba(255,255,255,0.08)",
   padding: "20px",
   marginBottom: "12px",
-  color: "#F2ECDC",
+  color: "var(--hp-cream-soft)",
 };
 const muted = { color: "rgba(242,236,220,0.5)", fontSize: "12px" };
 
@@ -15,8 +16,18 @@ function shortAddr(a) {
   return a.length > 12 ? `${a.slice(0, 5)}…${a.slice(-4)}` : a;
 }
 
+function costTrend(summary) {
+  if (!summary || !summary.totalEntries) return { label: "No snapshot data", tone: "rgba(242,236,220,0.5)" };
+  const exhausted = summary.exhaustedSubsidyEntries || 0;
+  const ratio = exhausted / Math.max(1, summary.totalEntries);
+  if (ratio >= 0.5) return { label: "Rising (subsidy pressure)", tone: "var(--hp-coral)" };
+  if (ratio > 0) return { label: "Watch (some exhausted)", tone: "#f2c26b" };
+  return { label: "Stable", tone: "var(--hp-teal)" };
+}
+
 /** Real-time multi-asset treasury reserves with daily disbursement usage. */
-export function TreasuryPanel({ rows, loading = false }) {
+export function TreasuryPanel({ rows, loading = false, stateCostSummary = null }) {
+  const trend = costTrend(stateCostSummary);
   return (
     <section aria-label="Treasury reserves" style={card}>
       <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Treasury reserves</h2>
@@ -32,7 +43,7 @@ export function TreasuryPanel({ rows, loading = false }) {
               <li key={row.asset} data-testid="treasury-row" style={{ marginBottom: "14px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
                   <strong title={row.asset}>{shortAddr(row.asset)}</strong>
-                  <span>{formatStroops(row.reserve)}</span>
+                  <span>{formatStroopsFloor(row.reserve)}</span>
                 </div>
                 <div
                   role="progressbar"
@@ -47,14 +58,14 @@ export function TreasuryPanel({ rows, loading = false }) {
                       width: `${usage.pct}%`,
                       height: "100%",
                       borderRadius: "3px",
-                      background: usage.exhausted ? "#FF7A6B" : "#3F8487",
+                      background: usage.exhausted ? "var(--hp-coral)" : "var(--hp-teal)",
                     }}
                   />
                 </div>
                 <div style={muted}>
                   {usage.unlimited
                     ? "No daily cap"
-                    : `${formatStroops(row.spentToday)} / ${formatStroops(row.dailyLimit)} today`}
+                    : `${formatStroopsFloor(row.spentToday)} / ${formatStroopsFloor(row.dailyLimit)} today`}
                   {usage.exhausted && " · daily limit reached"}
                   {row.targetWeightBps > 0 && ` · target ${(row.targetWeightBps / 100).toFixed(1)}%`}
                 </div>
@@ -63,6 +74,17 @@ export function TreasuryPanel({ rows, loading = false }) {
           })}
         </ul>
       )}
+      <div style={{ marginTop: "12px", paddingTop: "12px", borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "baseline" }}>
+          <strong style={{ fontSize: "13px" }}>State storage cost trend</strong>
+          <span data-testid="state-cost-trend" style={{ fontSize: "12px", color: trend.tone }}>{trend.label}</span>
+        </div>
+        <div style={muted}>
+          {stateCostSummary
+            ? `${stateCostSummary.totalEntries} entries · ${stateCostSummary.totalRentUnits} rent units · ${stateCostSummary.exhaustedSubsidyEntries} subsidy-exhausted`
+            : "No snapshot cost summary available."}
+        </div>
+      </div>
     </section>
   );
 }
@@ -104,10 +126,10 @@ export function OracleQuoteForm({ getQuote }) {
       <button type="submit" disabled={busy}>{busy ? "Quoting…" : "Get quote"}</button>
       {result && (
         <p role="status" style={{ marginBottom: 0 }}>
-          {formatStroops(result.amountIn)} → <strong>{formatStroops(result.amountOut)}</strong>
+          {formatStroopsFloor(result.amountIn)} → <strong>{formatStroopsFloor(result.amountOut)}</strong>
         </p>
       )}
-      {error && <p role="alert" style={{ color: "#FF7A6B", marginBottom: 0 }}>{error}</p>}
+      {error && <p role="alert" style={{ color: "var(--hp-coral)", marginBottom: 0 }}>{error}</p>}
     </form>
   );
 }

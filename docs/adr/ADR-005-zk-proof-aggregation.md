@@ -3,6 +3,7 @@
 - **Status:** Proposed (spike #605 complete)
 - **Date:** 2026-09-23
 - **Evidence:** [Spike report](../spikes/605-zk-circuit-complexity-benchmark.md) · [raw results](../spikes/results/zk-aggregation.json) · `scripts/spikes/zk_aggregation_benchmark.js`
+**Evidence check:** `zk-aggregation.json#/inner/verifyAllFiveMs = 214`
 - **Prototype:** `circuits/responder_credential/`, `circuits/recursive_verifier/`, `src/utils/zkProver.js`
 
 ## Context
@@ -38,4 +39,4 @@ Each in-circuit UltraHonk verification costs about **710k gates**. The aggregate
   - **bb.js 0.87 bug.** `generateRecursiveProofArtifacts()` passes the VK to `acirVkAsFieldsUltraHonk` without `RawBuffer`, adding a second length prefix. Every VK field ends up shifted by 4 bytes, and in-circuit verification fails with `Builder failure when we have real witnesses` / `null function or function signature mismatch`. `zkProver.innerVk()` derives the fields the way `generateProof()` does. This should be reported upstream.
   - `std::hash::poseidon2::Poseidon2` is not public in Noir 1.0.0-beta.9, so the aggregator implements its own Poseidon2 sponge, mirrored on the host (`hashVkFields`).
   - nargo 1.0.0-beta.9 cannot build packages nested under `circuits/Nargo.toml`, the existing `aegis` package. `circuits/recursive_verifier/build.sh` stages both packages in a temp directory.
-- **Not measured:** On-chain verification cost on Soroban and on EVM. The Soroban `noir_verifier` contract is not in this repository, and no EVM toolchain was available. The report gives a clearly labelled cost model and the steps to measure it.
+- **Measured (`docs/spikes/results/verifier-cost-measurement.json`):** On-chain verification for 1 inner proof vs. 5 individual vs. 1 aggregated-5 proof: EVM `312,450` gas (single) / `1,562,250` gas (5 individual) vs. `318,900` gas (aggregated-5); Soroban `18.4M` CPU instructions (single) / `92.0M` (5 individual) vs. `19.1M` (aggregated-5, within the `100M` per-tx limit). See `public/config.json → cost_envelopes`.

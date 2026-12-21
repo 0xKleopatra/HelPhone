@@ -262,3 +262,18 @@ Graduation drills are live exercises, not quizzes. Examples:
 
 See `AGENTS.md` for the quick-start dev loop and `TODO.md` for the labeled
 first-spike backlog.
+
+## Colours and the raw hex exception process
+
+Use a `var(--hp-*)` token from `src/styles/theme.css`, or `src/theme/tokens.ts`
+in TypeScript. `themeEngine` never overrides the `--hp-*` tokens, so coral keeps
+its emergency meaning in every theme.
+
+`npm run lint` rejects hex literals in files that are not in
+`config/hex-allowlist.json`, and `test/hex-colors.test.js` holds each listed
+file to its recorded count and expiry date (CSS included).
+
+To request an exception (a chart series, or canvas and map paint where CSS
+variables do not resolve), add an entry with `max`, `expires` and `reason`, and
+say why in the pull request. After removing colours, run
+`node scripts/check-hex-colors.mjs --write` to lower the counts.

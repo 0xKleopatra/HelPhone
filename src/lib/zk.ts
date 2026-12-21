@@ -7,7 +7,8 @@
 // Full strict typing is tracked in a follow-up refactor.
 import { StrKey } from "@stellar/stellar-sdk";
 import type { LocationProof, ProofZone } from "../types/index";
-import { getWasmMemoryPool } from "./wasmMemory.js";
+import { getWasmMemoryPool } from "./wasmMemory";
+import { addressToField } from "./zkAddress";
 
 let _noir: {
   execute(
@@ -379,14 +380,6 @@ export function shortProofId(value: unknown): string {
   const text = String(value || "");
   if (text.length <= 18) return text;
   return `${text.slice(0, 10)}...${text.slice(-6)}`;
-}
-
-// Decode Stellar G... address → 32 bytes → BigInt → reduce mod BN254 prime → field element
-function addressToField(stellarAddress: string): string {
-  const bytes = StrKey.decodeEd25519PublicKey(stellarAddress);
-  let value = 0n;
-  for (const b of bytes) value = (value << 8n) | BigInt(b);
-  return String(value % FIELD_PRIME);
 }
 
 // Persist secret per browser so nullifier is reproducible across sessions

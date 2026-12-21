@@ -25,6 +25,7 @@ const PASS_THRESHOLD_PCT: u32 = 50; // >50% of votes to pass
 #[contractclient(name = "GovTokenClient")]
 pub trait GovToken {
     fn balance(env: Env, id: Address) -> i128;
+    fn balance_at(env: Env, id: Address, ledger: u32) -> i128;
     fn total_supply(env: Env) -> i128;
 }
 
@@ -45,6 +46,15 @@ pub enum DataKey {
     SecurityThreshold,
     SecurityApproval(u64, u32, Address),
     SecurityEpoch,
+    Oracle,
+    OracleFallbackBps,
+    OracleChangeCount,
+    OracleChange(u64, u32),
+    OracleChangeApproval(u64, u32, Address),
+    /// Persistent seed entry keyed by node identity address.
+    SeedEntry(Address),
+    /// Instance-level ordered index: Vec<Address> of all seed identities.
+    SeedIndex,
 }
 
 // ── Types ──────────────────────────────────────────────────────────
@@ -92,6 +102,10 @@ pub enum ProposalType {
     FundAllocation,
     ParameterChange,
     General,
+    /// Add a new federation bootstrap node to the on-chain seed list.
+    AddPeerSeed,
+    /// Remove an existing federation bootstrap node from the seed list.
+    RemovePeerSeed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -146,6 +160,17 @@ pub enum DaoError {
     ProposalNotQueued = 23,
     TimelockExpired = 24,
     SecurityEpochOverflow = 25,
+    OracleNotSet = 26,
+    PriceUnavailable = 27,
+    StalePrice = 28,
+    PriceFeedDown = 29,
+    InvalidPrice = 30,
+    Overflow = 31,
+    SeedListFull = 32,
+    SeedNotFound = 33,
+    SeedAlreadyExists = 34,
+    InvalidDomain = 35,
+    InvalidVaultRoot = 36,
 }
 
 // ── Events ─────────────────────────────────────────────────────────
@@ -174,6 +199,14 @@ pub struct AidDisbursedEvent<'a> {
     pub payout_amount: &'a i128,
 }
 
+#[contractevent(topics = ["oracle-change"], data_format = "map")]
+pub struct OracleChangeEvent<'a> {
+    #[topic]
+    pub change_id: &'a u64,
+    pub oracle: &'a Address,
+    pub approvals: &'a u32,
+}
+
 #[contractevent(topics = ["executed"], data_format = "map")]
 pub struct ProposalExecutedEvent<'a> {
     #[topic]
@@ -195,6 +228,21 @@ pub struct ProposalCancelledEvent<'a> {
     pub approvals: &'a u32,
 }
 
+#[contractevent(topics = ["seed-added"], data_format = "map")]
+pub struct PeerSeedAddedEvent<'a> {
+    #[topic]
+    pub identity: &'a Address,
+    pub domain: &'a soroban_sdk::String,
+    pub proposal_id: &'a u64,
+}
+
+#[contractevent(topics = ["seed-removed"], data_format = "map")]
+pub struct PeerSeedRemovedEvent<'a> {
+    #[topic]
+    pub identity: &'a Address,
+    pub proposal_id: &'a u64,
+}
+
 fn key_admin() -> Symbol {
     symbol_short!("admin")
 }
@@ -206,6 +254,7 @@ fn key_proposal_count() -> Symbol {
 }
 fn key_executed_set() -> Symbol {
     symbol_short!("execd")
+}
 fn key_voting_supply() -> Symbol {
     symbol_short!("vsupply")
 }
@@ -450,10 +499,13 @@ impl HelPhoneDao {
             .get(&DataKey::TokenSnapshot(proposal_id))
             .ok_or(DaoError::InvalidProposal)?;
 
-        let weight = token_client.balance(&voter);
+        let weight = token_client.balance_at(&voter, &snapshot.snapshot_ledger);
 
         if weight <= 0 {
             return Err(DaoError::NotTokenHolder);
+        }
+        if weight > snapshot.total_supply {
+            return Err(DaoError::InvalidProposal);
         }
 
         // Record vote
@@ -467,9 +519,9 @@ impl HelPhoneDao {
 
         // Update proposal tallies
         match direction {
-            VoteDirection::For => proposal.for_votes += weight,
-            VoteDirection::Against => proposal.against_votes += weight,
-            VoteDirection::Abstain => proposal.abstain_votes += weight,
+            VoteDirection::For => proposal.for_votes = proposal.for_votes.checked_add(weight).ok_or(DaoError::Overflow)?,
+            VoteDirection::Against => proposal.against_votes = proposal.against_votes.checked_add(weight).ok_or(DaoError::Overflow)?,
+            VoteDirection::Abstain => proposal.abstain_votes = proposal.abstain_votes.checked_add(weight).ok_or(DaoError::Overflow)?,
         }
         env.storage()
             .persistent()
@@ -483,6 +535,34 @@ impl HelPhoneDao {
         }
         .publish(&env);
 
+        Ok(())
+    }
+
+    /// Change an existing vote without changing its snapshot weight.
+    pub fn rotate_vote(env: Env, voter: Address, proposal_id: u64, direction: VoteDirection) -> Result<(), DaoError> {
+        voter.require_auth();
+        let mut proposal: Proposal = env.storage().persistent().get(&DataKey::Proposal(proposal_id)).ok_or(DaoError::ProposalNotFound)?;
+        if proposal.status != ProposalStatus::Active { return Err(DaoError::VotingClosed); }
+        let now = env.ledger().timestamp();
+        if now < proposal.voting_starts || now > proposal.voting_ends { return Err(DaoError::VotingClosed); }
+        let vote_key = DataKey::Vote(proposal_id, voter.clone());
+        let mut record: VoteRecord = env.storage().persistent().get(&vote_key).ok_or(DaoError::NotTokenHolder)?;
+        if record.direction == direction { return Ok(()); }
+        match record.direction {
+            VoteDirection::For => proposal.for_votes -= record.weight,
+            VoteDirection::Against => proposal.against_votes -= record.weight,
+            VoteDirection::Abstain => proposal.abstain_votes -= record.weight,
+        }
+        match direction.clone() {
+            VoteDirection::For => proposal.for_votes = proposal.for_votes.checked_add(record.weight).ok_or(DaoError::Overflow)?,
+            VoteDirection::Against => proposal.against_votes = proposal.against_votes.checked_add(record.weight).ok_or(DaoError::Overflow)?,
+            VoteDirection::Abstain => proposal.abstain_votes = proposal.abstain_votes.checked_add(record.weight).ok_or(DaoError::Overflow)?,
+        }
+        record.direction = direction.clone();
+        record.voted_at = now;
+        env.storage().persistent().set(&vote_key, &record);
+        env.storage().persistent().set(&DataKey::Proposal(proposal_id), &proposal);
+        VoteCastEvent { proposal_id: &proposal_id, voter: &voter, direction: &direction, weight: &record.weight }.publish(&env);
         Ok(())
     }
 
@@ -833,6 +913,11 @@ impl HelPhoneDao {
             .unwrap_or(0)
     }
 
+    pub fn get_quorum_requirement(env: Env, proposal_id: u64) -> (i128, i128) {
+        let supply = env.storage().persistent().get(&DataKey::TotalSupplyAt(proposal_id)).unwrap_or(0);
+        (supply, supply * (QUORUM_THRESHOLD_PCT as i128) / 100)
+    }
+
     /// Read: get list of executed proposal IDs.
     pub fn get_executed_proposals(env: Env) -> SorobanVec<u64> {
         env.storage().instance().get(&key_executed_set()).unwrap_or(SorobanVec::new(&env))
@@ -954,12 +1039,195 @@ impl HelPhoneDao {
             return Err(DaoError::NotAdmin);
         }
         admin.require_auth();
+        if env.storage().instance().has(&DataKey::Oracle) {
+            return Err(DaoError::InvalidProposal);
+        }
         env.storage().instance().set(&DataKey::Oracle, &oracle);
         Ok(())
     }
 
     pub fn get_oracle(env: Env) -> Option<Address> {
         env.storage().instance().get(&DataKey::Oracle)
+    }
+
+    /// Admin: set the fallback payout rate in basis points of `source_amount`.
+    /// 0 keeps the failure closed (payouts pause while the feed is down).
+    pub fn set_oracle_fallback_bps(
+        env: Env,
+        admin: Address,
+        fallback_bps: u32,
+    ) -> Result<(), DaoError> {
+        require_admin(&env, &admin)?;
+        if fallback_bps > 10_000 {
+            return Err(DaoError::InvalidAmount);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::OracleFallbackBps, &fallback_bps);
+        Ok(())
+    }
+
+    /// Admin: propose an oracle address change. Guardians then approve it and
+    /// anyone may apply it once the configured multisig threshold is met.
+    pub fn propose_oracle_change(
+        env: Env,
+        admin: Address,
+        oracle: Address,
+    ) -> Result<u64, DaoError> {
+        require_admin(&env, &admin)?;
+        let change_id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::OracleChangeCount)
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(DaoError::SecurityEpochOverflow)?;
+        let epoch: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::SecurityEpoch)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::OracleChangeCount, &change_id);
+        env.storage()
+            .instance()
+            .set(&DataKey::OracleChange(change_id, epoch), &oracle);
+        Ok(change_id)
+    }
+
+    pub fn approve_oracle_change(
+        env: Env,
+        guardian: Address,
+        change_id: u64,
+    ) -> Result<u32, DaoError> {
+        guardian.require_auth();
+        let guardians: SorobanVec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::SecurityKeys)
+            .ok_or(DaoError::NotSecurityGuardian)?;
+        if !guardians.contains(&guardian) {
+            return Err(DaoError::NotSecurityGuardian);
+        }
+        if !env
+            .storage()
+            .instance()
+            .has(&DataKey::OracleChange(
+                change_id,
+                env.storage()
+                    .instance()
+                    .get(&DataKey::SecurityEpoch)
+                    .unwrap_or(0),
+            ))
+        {
+            return Err(DaoError::ProposalNotFound);
+        }
+        let epoch: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::SecurityEpoch)
+            .unwrap_or(0);
+        let approval_key = DataKey::OracleChangeApproval(change_id, epoch, guardian.clone());
+        if !env.storage().persistent().has(&approval_key) {
+            env.storage().persistent().set(&approval_key, &true);
+        }
+        Ok(Self::get_oracle_change_approval_count(env, change_id))
+    }
+
+    pub fn get_oracle_change_approval_count(env: Env, change_id: u64) -> u32 {
+        let guardians: SorobanVec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::SecurityKeys)
+            .unwrap_or(SorobanVec::new(&env));
+        let epoch: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::SecurityEpoch)
+            .unwrap_or(0);
+        let mut count = 0u32;
+        for guardian in guardians {
+            if env.storage().persistent().has(&DataKey::OracleChangeApproval(
+                change_id,
+                epoch,
+                guardian,
+            )) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn apply_oracle_change(env: Env, change_id: u64) -> Result<(), DaoError> {
+        let epoch: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::SecurityEpoch)
+            .unwrap_or(0);
+        let oracle: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::OracleChange(change_id, epoch))
+            .ok_or(DaoError::ProposalNotFound)?;
+        let approvals = Self::get_oracle_change_approval_count(env.clone(), change_id);
+        let threshold: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::SecurityThreshold)
+            .ok_or(DaoError::InvalidSecurityThreshold)?;
+        if approvals < threshold {
+            return Err(DaoError::InsufficientSecurityApprovals);
+        }
+        env.storage().instance().set(&DataKey::Oracle, &oracle);
+        OracleChangeEvent {
+            change_id: &change_id,
+            oracle: &oracle,
+            approvals: &approvals,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Fallible payout quote: stale/negative/future prices are rejected; a
+    /// genuinely down feed either pauses (0 bps) or uses the configured
+    /// fallback rate. Voting never reads this path.
+    pub fn quote_conversion_or_fallback(
+        env: Env,
+        from_token: Address,
+        to_token: Address,
+        amount: i128,
+    ) -> Result<i128, DaoError> {
+        if amount <= 0 {
+            return Err(DaoError::InvalidAmount);
+        }
+        let oracle: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Oracle)
+            .ok_or(DaoError::OracleNotSet)?;
+        match oracle::try_convert(
+            &env,
+            &oracle,
+            &OracleAsset::Stellar(from_token),
+            &OracleAsset::Stellar(to_token),
+            amount,
+        ) {
+            Ok(value) => Ok(value),
+            Err(DaoError::PriceFeedDown) => {
+                let bps: u32 = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::OracleFallbackBps)
+                    .unwrap_or(0);
+                amount
+                    .checked_mul(bps as i128)
+                    .ok_or(DaoError::Overflow)?
+                    .checked_div(10_000)
+                    .ok_or(DaoError::Overflow)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Live conversion of `amount` from one token to another (rounded down),
@@ -1022,6 +1290,246 @@ impl HelPhoneDao {
         Ok(payout)
     }
 
+    /// Admin: pay using the feed when healthy, or the configured fallback
+    /// basis points when the feed is down. Stale/invalid prices still abort.
+    pub fn disburse_aid_with_fallback(
+        env: Env,
+        admin: Address,
+        recipient: Address,
+        source_token: Address,
+        payout_token: Address,
+        source_amount: i128,
+    ) -> Result<i128, DaoError> {
+        require_admin(&env, &admin)?;
+        let payout = Self::quote_conversion_or_fallback(
+            env.clone(),
+            source_token,
+            payout_token.clone(),
+            source_amount,
+        )?;
+        if payout <= 0 {
+            return Err(DaoError::PriceFeedDown);
+        }
+        soroban_sdk::token::TokenClient::new(&env, &payout_token).transfer(
+            &env.current_contract_address(),
+            &recipient,
+            &payout,
+        );
+        AidDisbursedEvent {
+            recipient: &recipient,
+            source_amount: &source_amount,
+            payout_amount: &payout,
+        }
+        .publish(&env);
+        Ok(payout)
+    }
+
+
+    // ── Peer Seed List (issue #857) ──────────────────────────────────────────
+
+    /// Propose adding `identity` to the on-chain peer seed list.
+    /// The proposal goes through the standard DAO vote + timelock.
+    /// `domain` must be non-empty and ≤ MAX_DOMAIN_LEN bytes.
+    /// `vault_root` must be exactly 32 bytes (a commitment hash).
+    /// Fails if `identity` is already in the seed list.
+    pub fn propose_add_seed(
+        env: Env,
+        proposer: Address,
+        identity: Address,
+        domain: soroban_sdk::String,
+        vault_root: soroban_sdk::Bytes,
+    ) -> Result<u64, DaoError> {
+        proposer.require_auth();
+
+        if domain.len() == 0 || domain.len() > MAX_DOMAIN_LEN {
+            return Err(DaoError::InvalidDomain);
+        }
+        if vault_root.len() != 32 {
+            return Err(DaoError::InvalidVaultRoot);
+        }
+        if env.storage().persistent().has(&DataKey::SeedEntry(identity.clone())) {
+            return Err(DaoError::SeedAlreadyExists);
+        }
+
+        let index: SorobanVec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::SeedIndex)
+            .unwrap_or(SorobanVec::new(&env));
+        if index.len() >= MAX_SEEDS {
+            return Err(DaoError::SeedListFull);
+        }
+
+        let title = soroban_sdk::String::from_str(&env, "Add peer seed");
+        let description = domain.clone();
+        let payload = soroban_sdk::Bytes::new(&env);
+
+        Self::create_proposal(
+            env,
+            proposer,
+            title,
+            description,
+            ProposalType::AddPeerSeed,
+            payload,
+        )
+    }
+
+    /// Propose removing `identity` from the on-chain peer seed list.
+    /// Fails immediately if `identity` is not currently in the list.
+    pub fn propose_remove_seed(
+        env: Env,
+        proposer: Address,
+        identity: Address,
+    ) -> Result<u64, DaoError> {
+        proposer.require_auth();
+
+        if !env.storage().persistent().has(&DataKey::SeedEntry(identity.clone())) {
+            return Err(DaoError::SeedNotFound);
+        }
+
+        let title = soroban_sdk::String::from_str(&env, "Remove peer seed");
+        let description = soroban_sdk::String::from_str(&env, "");
+        let payload = soroban_sdk::Bytes::new(&env);
+
+        Self::create_proposal(
+            env,
+            proposer,
+            title,
+            description,
+            ProposalType::RemovePeerSeed,
+            payload,
+        )
+    }
+
+    /// Execute a passed + queued AddPeerSeed or RemovePeerSeed proposal.
+    /// Must be called after `execute_proposal`; this performs the state write.
+    pub fn apply_seed_proposal(
+        env: Env,
+        proposal_id: u64,
+        identity: Address,
+        domain: soroban_sdk::String,
+        vault_root: soroban_sdk::Bytes,
+    ) -> Result<(), DaoError> {
+        let proposal: Proposal = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Proposal(proposal_id))
+            .ok_or(DaoError::ProposalNotFound)?;
+
+        if proposal.status != ProposalStatus::Executed {
+            return Err(DaoError::NotPassed);
+        }
+
+        match proposal.proposal_type {
+            ProposalType::AddPeerSeed => {
+                if domain.len() == 0 || domain.len() > MAX_DOMAIN_LEN {
+                    return Err(DaoError::InvalidDomain);
+                }
+                if vault_root.len() != 32 {
+                    return Err(DaoError::InvalidVaultRoot);
+                }
+                if env.storage().persistent().has(&DataKey::SeedEntry(identity.clone())) {
+                    return Err(DaoError::SeedAlreadyExists);
+                }
+
+                let mut index: SorobanVec<Address> = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::SeedIndex)
+                    .unwrap_or(SorobanVec::new(&env));
+                if index.len() >= MAX_SEEDS {
+                    return Err(DaoError::SeedListFull);
+                }
+                index.push_back(identity.clone());
+                env.storage().instance().set(&DataKey::SeedIndex, &index);
+
+                let entry = PeerSeed {
+                    identity: identity.clone(),
+                    domain: domain.clone(),
+                    vault_root,
+                    updated_at: env.ledger().timestamp(),
+                };
+                env.storage().persistent().set(&DataKey::SeedEntry(identity.clone()), &entry);
+
+                PeerSeedAddedEvent {
+                    identity: &identity,
+                    domain: &domain,
+                    proposal_id: &proposal_id,
+                }
+                .publish(&env);
+            }
+            ProposalType::RemovePeerSeed => {
+                if !env.storage().persistent().has(&DataKey::SeedEntry(identity.clone())) {
+                    return Err(DaoError::SeedNotFound);
+                }
+                env.storage().persistent().remove(&DataKey::SeedEntry(identity.clone()));
+
+                let mut index: SorobanVec<Address> = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::SeedIndex)
+                    .unwrap_or(SorobanVec::new(&env));
+                // Linear remove — seed lists are small (≤256).
+                let pos = index.iter().position(|a| a == identity);
+                if let Some(i) = pos {
+                    index.remove(i as u32);
+                    env.storage().instance().set(&DataKey::SeedIndex, &index);
+                }
+
+                PeerSeedRemovedEvent {
+                    identity: &identity,
+                    proposal_id: &proposal_id,
+                }
+                .publish(&env);
+            }
+            _ => return Err(DaoError::InvalidProposal),
+        }
+
+        Ok(())
+    }
+
+    /// Paginated query of all peer seeds.  Returns up to `page_size` entries
+    /// starting at `offset`.  A new node can bootstrap by calling this in
+    /// pages until it has at least k seeds.
+    /// Maximum entries returned per `get_seeds` call (ledger-budget bound).
+    pub fn get_seeds(
+        env: Env,
+        offset: u32,
+        page_size: u32,
+    ) -> SorobanVec<PeerSeed> {
+        // Cap page_size to bound per-call ledger resource usage.
+        let page_size = page_size.min(50);
+        let index: SorobanVec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::SeedIndex)
+            .unwrap_or(SorobanVec::new(&env));
+
+        let mut result = SorobanVec::new(&env);
+        let end = (offset.saturating_add(page_size)).min(index.len());
+        let mut i = offset;
+        while i < end {
+            let identity = index.get(i).unwrap();
+            if let Some(entry) = env.storage().persistent().get::<DataKey, PeerSeed>(
+                &DataKey::SeedEntry(identity),
+            ) {
+                result.push_back(entry);
+            }
+            i = i.saturating_add(1);
+        }
+        result
+    }
+
+    /// Returns the total number of peer seeds currently in the list.
+    pub fn seed_count(env: Env) -> u32 {
+        let index: SorobanVec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::SeedIndex)
+            .unwrap_or(SorobanVec::new(&env));
+        index.len()
+    }
+
     /// Admin: transfer admin role.
     pub fn transfer_admin(
         env: Env,
@@ -1042,5 +1550,58 @@ impl HelPhoneDao {
     }
 }
 
+/// Minimum ledger until which historical balance checkpoints must be retained (#1053):
+/// `vote_close_ledger + timelock_ledgers + safety_margin_ledgers`.
+pub fn min_checkpoint_retention_ledger(
+    vote_close_ledger: u32,
+    timelock_ledgers: u32,
+    safety_margin_ledgers: u32,
+) -> u32 {
+    vote_close_ledger
+        .saturating_add(timelock_ledgers)
+        .saturating_add(safety_margin_ledgers)
+}
+
+/// Fails closed when attempting to prune checkpoints inside the vote + timelock retention window.
+pub fn validate_checkpoint_retention(
+    vote_close_ledger: u32,
+    timelock_ledgers: u32,
+    safety_margin_ledgers: u32,
+    prune_ledger: u32,
+) -> Result<(), DaoError> {
+    let required_until = min_checkpoint_retention_ledger(
+        vote_close_ledger,
+        timelock_ledgers,
+        safety_margin_ledgers,
+    );
+    if prune_ledger < required_until {
+        return Err(DaoError::InvalidProposal);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod test;
+
+// ── Peer Seed List (issue #857 / ADR-018 Phase 1) ──────────────────────────
+
+/// Maximum number of peer seeds the DAO may hold on-chain.
+const MAX_SEEDS: u32 = 256;
+
+/// Maximum byte length of a domain string (e.g. "node.example.com:8080").
+const MAX_DOMAIN_LEN: u32 = 253;
+
+/// A federation bootstrap node entry keyed by its identity address.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct PeerSeed {
+    /// Soroban address used as the node identity (uniqueness key).
+    pub identity: Address,
+    /// Domain name or host:port for federation bootstrap.
+    pub domain: soroban_sdk::String,
+    /// Vault-root hash as published in this node's TrustBundle.
+    pub vault_root: soroban_sdk::Bytes,
+    /// Ledger timestamp when this entry was last changed.
+    pub updated_at: u64,
+}
+

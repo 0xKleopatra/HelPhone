@@ -15,7 +15,7 @@ import {
   isWhitelisted,
   SUBNETS_KEY,
 } from "../server/middleware/whitelist.ts";
-import { createRateLimiter } from "../server/index.js";
+import { createRateLimiter } from "../server/bootstrap/middleware.ts";
 import {
   getRedis,
   isRedisConfigured,

@@ -17,6 +17,8 @@ import {
   StrKey,
 } from "@stellar/stellar-sdk";
 import { parseEndpointList } from "./networkEstimator";
+import { createNetworkTransport } from "../services/networkTransport";
+import { currentOrigin, resolveEndpoint } from "./endpointDefaults";
 import { initRpcHealth, reportRpcFailure } from "./rpcHealth";
 import { toAssetRow, toAmount, classifyOracleError, ORACLE_ERROR_MESSAGES } from "./treasury";
 import type {
@@ -30,8 +32,11 @@ import {
   buildSorobanTransaction,
   summarizeFootprint,
 } from "./footprint";
+import { createTxBatcher, SorobanBudgetExceededError } from "./txBatcher";
+import { estimateSorobanStorageBudget } from "../services/sorobanStorageBudget.js";
 import { verificationWindow } from "./ringBuffer";
 import { isEncryptedEnvelope } from "./crypto";
+import { validateZone } from "./privacy";
 
 /** Validate a Stellar Soroban contract ID (strkey 'C...' with CRC16 checksum).
  *  Throws immediately with a clear message instead of letting a malformed ID
@@ -50,6 +55,10 @@ const DEFAULT_CONTRACT_ID = assertValidContractId(
   "CDP5XZ7UYCGSQBYRDYM2OEAUQJULBZPULSQXK7LGNAJTRXRG3VHZLSHY",
   "DEFAULT_CONTRACT_ID",
 );
+
+const MAX_PROOF_BYTES = 1024 * 1024;
+const MAX_ACTIVE_REQUEST_IDS = 500;
+const MAX_ACTIVE_REQUESTS_PAGE = 100;
 
 const ACTIVE_NETWORK_STORAGE_KEY = "helphone:active-network";
 const WALLET_ADDRESS_STORAGE_KEY = "helphone:wallet-address";
@@ -549,13 +558,27 @@ export async function getResponder(requestId, index) {
   );
 }
 
-export async function getActiveRequests(max = 500) {
-  return _withCache("getActiveRequests", [max], CACHE_TTL.short, async () => {
+export async function getActiveRequests(max = MAX_ACTIVE_REQUEST_IDS) {
+  const limit = Math.min(Math.max(Number(max) || 0, 0), MAX_ACTIVE_REQUEST_IDS);
+  return _withCache("getActiveRequests", [limit], CACHE_TTL.short, async () => {
     const sim = await simulateRead(contract.call("get_active_requests"));
     if (!sim.result) return [];
     const rawIds = scValToNative(sim.result.retval);
-    return rawIds.map((id) => safeToNumber(id)).slice(0, max);
+    return rawIds.map((id) => safeToNumber(id)).slice(0, limit);
   });
+}
+
+export async function getActiveRequestsPage(cursor = 0, limit = MAX_ACTIVE_REQUESTS_PAGE) {
+  const pageLimit = Math.min(
+    Math.max(Number(limit) || 0, 0),
+    MAX_ACTIVE_REQUESTS_PAGE,
+  );
+  const start = Math.max(Number(cursor) || 0, 0);
+  const ids = await getActiveRequests(MAX_ACTIVE_REQUEST_IDS);
+  return {
+    items: ids.slice(start, start + pageLimit),
+    nextCursor: start + pageLimit < ids.length ? start + pageLimit : null,
+  };
 }
 
 export async function getRequestCount() {
@@ -790,8 +813,11 @@ export async function getExpertVerificationWindow(walletAddress) {
 // server/index.js). Falls back gracefully: callers keep their own
 // interval-based refresh as a backstop and just refresh sooner/less often
 // depending on whether this connects.
-const EVENTS_URL =
-  import.meta.env?.VITE_EVENTS_URL || "http://localhost:3001/events/stream";
+// Production resolves against the deployed origin, never a loopback default (#927).
+const EVENTS_URL = resolveEndpoint(import.meta.env?.VITE_EVENTS_URL, "/events/stream", {
+  isProd: import.meta.env?.PROD === true,
+  origin: currentOrigin(),
+});
 const EVENTS_WS_URL = import.meta.env?.VITE_EVENTS_WS_URL ||
   `${EVENTS_URL.replace(/^http/, "ws").replace(/\/events\/stream(?:\?.*)?$/, "/events/ws")}`;
 
@@ -864,13 +890,29 @@ export function subscribeToContractEvents(onEvent) {
     }
   };
 
+  let activeTransport = null;
+  try {
+    activeTransport = createNetworkTransport({
+      endpoints: { sse: EVENTS_URL },
+      onMessage: (msg) => deliver(msg),
+    });
+    activeTransport.start?.();
+  } catch {
+    activeTransport = null;
+  }
   connectWebSocket();
   return () => {
     stopped = true;
+    activeTransport?.stop?.();
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     es?.close();
     ws?.close(1000, "Unsubscribed");
   };
+}
+
+/** Expose transport metrics (reconnectGapsMs, fallbacks, failures, migrationsSurvived) (#1046). */
+export function getContractTransportMetrics(transport) {
+  return transport?.getMetrics?.() ?? null;
 }
 
 export async function getWalletBalances(address) {
@@ -965,6 +1007,9 @@ export async function claimAid(
     throw new Error(
       "VITE_AEGIS_VAULT_ID not configured — deploy aegis_vault first",
     );
+  const proof = proofBytes instanceof Uint8Array ? proofBytes : new Uint8Array(proofBytes);
+  if (proof.byteLength > MAX_PROOF_BYTES)
+    throw new Error(`Proof is ${proof.byteLength} bytes; maximum is 1 MiB`);
   const signerAddress = await resolveWalletAddress(wallet);
   if (!signerAddress) throw new Error("Wallet address is not available yet");
   await ensureAccountFunded(signerAddress);
@@ -984,11 +1029,7 @@ export async function claimAid(
               ? publicInputsBytes
               : new Uint8Array(publicInputsBytes),
           ),
-          nativeToScVal(
-            proofBytes instanceof Uint8Array
-              ? proofBytes
-              : new Uint8Array(proofBytes),
-          ),
+          nativeToScVal(proof),
         ],
       }),
     )
@@ -1002,6 +1043,38 @@ export async function fundZone(publicInputsPrefix, amount, wallet) {
     throw new Error(
       "VITE_AEGIS_VAULT_ID not configured — deploy aegis_vault first",
     );
+
+  const prefixBytes =
+    publicInputsPrefix instanceof Uint8Array
+      ? publicInputsPrefix
+      : new Uint8Array(publicInputsPrefix);
+
+  if (prefixBytes.length !== 160) {
+    throw new Error("Invalid public inputs prefix length: must be exactly 160 bytes");
+  }
+
+  // Preflight against zone differential-privacy policy (#529) before submitting
+  const policy = await getZonePrivacyPolicy().catch(() => null);
+  if (policy && policy.enabled) {
+    const readWordU64 = (offset) => {
+      let val = 0n;
+      for (let i = 0; i < 32; i++) {
+        val = (val << 8n) | BigInt(prefixBytes[offset + i]);
+      }
+      return val;
+    };
+    const box = {
+      boxXMin: String(readWordU64(0)),
+      boxXMax: String(readWordU64(32)),
+      boxYMin: String(readWordU64(64)),
+      boxYMax: String(readWordU64(96)),
+    };
+    const check = validateZone(box, policy);
+    if (!check.ok) {
+      throw new Error(`Cannot submit fund_zone: non-compliant zone (${check.error})`);
+    }
+  }
+
   const signerAddress = await resolveWalletAddress(wallet);
   if (!signerAddress) throw new Error("Wallet address is not available yet");
   await ensureAccountFunded(signerAddress);
@@ -1016,11 +1089,7 @@ export async function fundZone(publicInputsPrefix, amount, wallet) {
         function: "fund_zone",
         args: [
           scv(signerAddress, { type: "address" }),
-          nativeToScVal(
-            publicInputsPrefix instanceof Uint8Array
-              ? publicInputsPrefix
-              : new Uint8Array(publicInputsPrefix),
-          ),
+          nativeToScVal(prefixBytes),
           scv(BigInt(amount), { type: "i128" }),
         ],
       }),
@@ -1246,32 +1315,66 @@ export async function createRequest(
   const account = await server.getAccount(signerAddress);
   const payloadHex = encodeEncryptedPayload(encryptedPayload);
   const priorityIndex = PRIORITY_LEVELS.indexOf(options.priority);
+  const op = Operation.invokeContractFunction({
+    contract: CONTRACT_ID,
+    function: "create_request",
+    args: [
+      scv(requester, { type: "address" }),
+      scv(encodeCoord(lat, "lat"), { type: "i32" }),
+      scv(encodeCoord(lng, "lng"), { type: "i32" }),
+      scv(emergencyType, { type: "string" }),
+      scv(Buffer.from(payloadHex, "hex"), { type: "bytes" }),
+    ],
+  });
+
+  const storageEntries = [{
+    key: "create_request",
+    bytes: payloadHex.length / 2,
+    reads: 1,
+    writes: 2,
+    ttlLedgers: 120,
+    persistent: true,
+  }];
+  const budget = estimateSorobanStorageBudget(storageEntries);
+  const maxFeeBudget = Number(import.meta.env?.VITE_SOROBAN_MAX_FEE_BUDGET || 0);
+  if (maxFeeBudget > 0 && budget.transactionFee > maxFeeBudget) {
+    throw new SorobanBudgetExceededError(budget.transactionFee, maxFeeBudget);
+  }
   const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
+    fee: String(Math.max(Number(BASE_FEE), budget.transactionFee)),
     networkPassphrase: NETWORK,
   })
-    .addOperation(
-      Operation.invokeContractFunction({
-        contract: CONTRACT_ID,
-        function: "create_request",
-        args: [
-          scv(requester, { type: "address" }),
-          scv(encodeCoord(lat, "lat"), { type: "i32" }),
-          scv(encodeCoord(lng, "lng"), { type: "i32" }),
-          scv(emergencyType, { type: "string" }),
-          scv(Buffer.from(payloadHex, "hex"), { type: "bytes" }),
-        ],
-      }),
-    )
+    .addOperation(op)
     .setTimeout(30)
     .build();
 
-  const result = await sendWrite(tx, wallet, "create_request");
+  let result;
+  try {
+    result = await sendWrite(tx, wallet, "create_request");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/resource|budget|fee|limit/i.test(msg)) {
+      throw new Error(`Transaction exceeds Soroban storage/fee budget (estimated fee: ${budget.transactionFee} stroops). ${msg}`);
+    }
+    throw err;
+  }
   const retval = scValToNative(result.returnValue);
+  try {
+    if (typeof window !== "undefined" && (window as any).__telemetry?.recordEvent) {
+      (window as any).__telemetry.recordEvent("soroban.tx_budget", {
+        function: "create_request",
+        contractId: CONTRACT_ID,
+        estimatedFee: budget.transactionFee,
+        writeBytes: budget.writeBytes,
+        entries: budget.entries,
+      });
+    }
+  } catch {}
   return {
     requestId: safeToNumber(retval),
     hash: result.hash,
     priority: priorityIndex >= 0 ? options.priority : "Medium",
+    estimatedFee: budget.transactionFee,
   };
 }
 
@@ -1287,8 +1390,13 @@ export async function acceptRequest(
   if (!signerAddress) throw new Error("Wallet address is not available yet");
   await ensureAccountFunded(signerAddress);
   const account = await server.getAccount(signerAddress);
+  const budget = estimateSorobanStorageBudget([{ key: "accept_request", bytes: 128, reads: 2, writes: 2, ttlLedgers: 120, persistent: true }]);
+  const maxFeeBudget = Number(import.meta.env?.VITE_SOROBAN_MAX_FEE_BUDGET || 0);
+  if (maxFeeBudget > 0 && budget.transactionFee > maxFeeBudget) {
+    throw new SorobanBudgetExceededError(budget.transactionFee, maxFeeBudget);
+  }
   const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
+    fee: String(Math.max(Number(BASE_FEE), budget.transactionFee)),
     networkPassphrase: NETWORK,
   })
     .addOperation(
@@ -1307,9 +1415,23 @@ export async function acceptRequest(
     .setTimeout(30)
     .build();
 
-  const result = await sendWrite(tx, wallet, "accept_request");
+  let result;
+  try {
+    result = await sendWrite(tx, wallet, "accept_request");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/resource|budget|fee|limit/i.test(msg)) {
+      throw new Error(`Transaction exceeds Soroban storage/fee budget (estimated fee: ${budget.transactionFee} stroops). ${msg}`);
+    }
+    throw err;
+  }
   const retval = scValToNative(result.returnValue);
-  return { index: safeToNumber(retval), hash: result.hash };
+  try {
+    if (typeof window !== "undefined" && (window as any).__telemetry?.recordEvent) {
+      (window as any).__telemetry.recordEvent("soroban.tx_budget", { function: "accept_request", contractId: CONTRACT_ID, estimatedFee: budget.transactionFee, writeBytes: budget.writeBytes, entries: budget.entries });
+    }
+  } catch {}
+  return { index: safeToNumber(retval), hash: result.hash, estimatedFee: budget.transactionFee };
 }
 
 export async function markArrived(responder, requestId, wallet) {
@@ -1515,25 +1637,7 @@ export async function setAegisPayoutAmount(admin, amount, wallet) {
   return await sendWrite(tx, wallet, "set_payout_amount");
 }
 
-export async function getAegisCampaignBalance(campaignId) {
-  if (!AEGIS_VAULT_ID) return 0;
-  const sim = await simulateRead(
-    contract.call("campaign_balance", scv(campaignId, { type: "bytesN<32>" })),
-  );
-  if (!sim.result) return 0;
-  return safeToNumber(scValToNative(sim.result.retval));
-}
-
-export async function getAegisIsClaimed(nullifier) {
-  if (!AEGIS_VAULT_ID) return false;
-  const sim = await simulateRead(
-    contract.call("is_claimed", scv(nullifier, { type: "bytesN<32>" })),
-  );
-  if (!sim.result) return false;
-  return scValToNative(sim.result.retval) === true;
-}
-
-export async function upgradeAegisVault(newWasmHash, wallet) {
+export async function setAegisPrivacyParams(params, wallet) {
   if (!AEGIS_VAULT_ID) throw new Error("VITE_AEGIS_VAULT_ID not configured");
   const signerAddress = await resolveWalletAddress(wallet);
   if (!signerAddress) throw new Error("Wallet address is not available yet");
@@ -1546,13 +1650,39 @@ export async function upgradeAegisVault(newWasmHash, wallet) {
     .addOperation(
       Operation.invokeContractFunction({
         contract: AEGIS_VAULT_ID,
-        function: "upgrade",
-        args: [scv(newWasmHash, { type: "bytesN<32>" })],
+        function: "set_privacy_params",
+        args: [
+          scv(signerAddress, { type: "address" }),
+          nativeToScVal({
+            enabled: !!params.enabled,
+            epsilon_milli: Number(params.epsilonMilli),
+            sensitivity: Number(params.sensitivity),
+            tail_mult: Number(params.tailMult),
+            grid: Number(params.grid),
+            k_cells: Number(params.kCells),
+          }),
+        ],
       }),
     )
     .setTimeout(30)
     .build();
-  return await sendWrite(tx, wallet, "upgrade");
+  return await sendWrite(tx, wallet, "set_privacy_params");
+}
+
+export async function validateAegisZone(publicInputsPrefix) {
+  if (!AEGIS_VAULT_ID)
+    throw new Error("VITE_AEGIS_VAULT_ID not configured — deploy aegis_vault first");
+  const vault = new Contract(AEGIS_VAULT_ID);
+  const sim = await simulateRead(vault.call(
+    "validate_zone",
+    nativeToScVal(publicInputsPrefix instanceof Uint8Array
+      ? publicInputsPrefix
+      : new Uint8Array(publicInputsPrefix)),
+  ));
+  if (sim.error) {
+    throw new Error(typeof sim.error === "string" ? sim.error : "Zone validation failed");
+  }
+  return true;
 }
 
 // ── Multi-asset treasury (Aegis Vault, #541) ───────────────────

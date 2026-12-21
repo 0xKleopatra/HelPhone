@@ -13,20 +13,20 @@ const T0: u64 = 1_000_000;
 struct Setup<'a> {
     dao: HelPhoneDaoClient<'a>,
     admin: Address,
-    gov: token::Client<'a>,
+    gov: Address,
     reserve: token::Client<'a>,
 }
 
 fn setup(env: &Env) -> Setup<'_> {
     env.mock_all_auths();
     let admin = Address::generate(env);
-    let gov = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let gov = env.register(MockGovToken, ());
     let reserve = env.register_stellar_asset_contract_v2(admin.clone()).address();
     let id = env.register(HelPhoneDao, (admin.clone(), gov.clone()));
     Setup {
         dao: HelPhoneDaoClient::new(env, &id),
         admin,
-        gov: token::Client::new(env, &gov),
+        gov,
         reserve: token::Client::new(env, &reserve),
     }
 }
@@ -42,7 +42,7 @@ fn s(env: &Env, v: &str) -> String {
 /// Voter holding the whole voting supply, so any For vote passes quorum.
 fn voter(env: &Env, t: &Setup) -> Address {
     let v = Address::generate(env);
-    mint(env, &t.gov, &v, 1_000);
+    MockGovTokenClient::new(env, &t.gov).set_balance(&v, &1_000);
     t.dao.set_voting_supply(&t.admin, &1_000);
     v
 }
@@ -79,6 +79,9 @@ impl MockGovToken {
     pub fn balance(env: Env, id: Address) -> i128 {
         env.storage().instance().get(&id).unwrap_or(0)
     }
+    pub fn balance_at(env: Env, id: Address, _ledger: u32) -> i128 {
+        env.storage().instance().get(&id).unwrap_or(0)
+    }
     pub fn total_supply(_env: Env) -> i128 {
         1_000
     }
@@ -113,7 +116,7 @@ fn constructor_sets_admin_and_token() {
     let env = Env::default();
     let t = setup(&env);
     assert_eq!(t.dao.get_admin(), Some(t.admin.clone()));
-    assert_eq!(t.dao.get_governance_token(), Some(t.gov.address.clone()));
+    assert_eq!(t.dao.get_governance_token(), Some(t.gov.clone()));
     assert_eq!(t.dao.get_proposal_count(), 0);
 }
 
@@ -122,6 +125,10 @@ fn governance_params_are_correct() {
     let env = Env::default();
     let t = setup(&env);
     let (voting_period, execution_delay, quorum, pass_threshold) = t.dao.get_governance_params();
+    assert_eq!(voting_period, 3 * 24 * 60 * 60);
+    assert_eq!(execution_delay, 48 * 60 * 60);
+    assert_eq!(quorum, 20);
+    assert_eq!(pass_threshold, 50);
 }
 
 #[test]
@@ -212,6 +219,20 @@ fn proposal_without_quorum_or_majority_fails() {
 }
 
 #[test]
+fn vote_rotation_preserves_snapshot_weight() {
+    let c = ctx();
+    let voter = holder(&c, 300);
+    let id = propose(&c, &voter);
+    c.dao.cast_vote(&voter, &id, &VoteDirection::For);
+    c.dao.rotate_vote(&voter, &id, &VoteDirection::Against);
+    let proposal = c.dao.get_proposal(&id).unwrap();
+    assert_eq!(proposal.for_votes, 0);
+    assert_eq!(proposal.against_votes, 300);
+    assert_eq!(c.dao.get_vote(&id, &voter).unwrap().weight, 300);
+    assert_eq!(c.dao.get_quorum_requirement(&id), (1_000, 200));
+}
+
+#[test]
 fn voting_rules_are_enforced() {
     let c = ctx();
     let voter = holder(&c, 300);
@@ -295,12 +316,6 @@ fn quote_requires_an_oracle() {
     let a = Address::generate(&c.env);
     let b = Address::generate(&c.env);
     assert_eq!(c.dao.try_quote_conversion(&a, &b, &100), Err(Ok(DaoError::OracleNotSet)));
-}
-
-    assert_eq!(voting_period, 3 * 24 * 60 * 60); // 3 days
-    assert_eq!(execution_delay, 48 * 60 * 60);
-    assert_eq!(quorum, 20); // 20%
-    assert_eq!(pass_threshold, 50); // 50%
 }
 
 #[test]
@@ -430,7 +445,7 @@ fn rejects_bad_sustainability_inputs() {
 }
 
 #[test]
-fn fn proposal_status_values() {
+fn proposal_status_values() {
     assert_eq!(ProposalStatus::Active, ProposalStatus::Active);
     assert_eq!(ProposalStatus::Passed, ProposalStatus::Passed);
     assert_eq!(ProposalStatus::Failed, ProposalStatus::Failed);
@@ -627,4 +642,188 @@ fn disburse_aid_guards_admin_staleness_and_dust() {
         Err(Ok(DaoError::StalePrice))
     );
     assert_eq!(TokenClient::new(&o.c.env, &o.usdc).balance(&recipient), 0);
+}
+
+/// Shared TypeScript / Rust vectors (#1100): the 1% entries must match `fee_for`.
+#[test]
+fn sustainability_fee_matches_shared_vectors() {
+    let vectors = include_str!("../../../test/fixtures/treasury-math-vectors.json");
+    let number = |line: &str, key: &str| -> i128 {
+        let rest = &line[line.find(key).unwrap() + key.len() + 2..];
+        let value = &rest[..rest.find([',', '}']).unwrap()];
+        value.trim().trim_matches('"').parse().unwrap()
+    };
+    let mut checked = 0;
+    for line in vectors.lines().filter(|line| line.contains("\"bps\": 100,")) {
+        assert_eq!(crate::sustainability::fee_for(number(line, "\"gross\"")), number(line, "\"fee\""));
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn checkpoint_retention_rejects_pruning_inside_timelock_window() {
+    assert!(crate::validate_checkpoint_retention(1_000, 34_560, 120, 35_000).is_err());
+    assert!(crate::validate_checkpoint_retention(1_000, 34_560, 120, 35_680).is_ok());
+}
+
+// ── Peer Seed List tests (issue #857) ──────────────────────────────────────
+
+fn seed_identity(env: &Env) -> Address { Address::generate(env) }
+
+fn fake_vault_root(env: &Env) -> soroban_sdk::Bytes {
+    let mut b = soroban_sdk::Bytes::new(env);
+    for i in 0u8..32 { b.push_back(i); }
+    b
+}
+
+fn pass_seed_proposal(env: &Env, t: &Setup, proposal_id: u64) {
+    // Vote for
+    let v = voter(env, t);
+    t.dao.cast_vote(&v, &proposal_id, &VoteDirection::For);
+    // Advance past voting + timelock
+    pass_timelock(env);
+    t.dao.queue_proposal(&proposal_id).unwrap();
+    pass_timelock(env);
+    t.dao.execute_proposal(&proposal_id).unwrap();
+}
+
+#[test]
+fn add_seed_round_trip() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+    env.ledger().set_timestamp(T0);
+
+    let identity = seed_identity(&env);
+    let domain = soroban_sdk::String::from_str(&env, "node.example.com:8080");
+    let vr = fake_vault_root(&env);
+
+    let pid = t.dao.propose_add_seed(&t.admin, &identity, &domain, &vr).unwrap();
+    pass_seed_proposal(&env, &t, pid);
+
+    t.dao.apply_seed_proposal(&pid, &identity, &domain, &vr).unwrap();
+
+    assert_eq!(t.dao.seed_count(), 1);
+    let page = t.dao.get_seeds(&0, &10);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page.get(0).unwrap().domain, domain);
+}
+
+#[test]
+fn remove_seed_works() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+    env.ledger().set_timestamp(T0);
+
+    let identity = seed_identity(&env);
+    let domain = soroban_sdk::String::from_str(&env, "peer.helphone.io");
+    let vr = fake_vault_root(&env);
+
+    // Add
+    let pid_add = t.dao.propose_add_seed(&t.admin, &identity, &domain, &vr).unwrap();
+    pass_seed_proposal(&env, &t, pid_add);
+    t.dao.apply_seed_proposal(&pid_add, &identity, &domain, &vr).unwrap();
+    assert_eq!(t.dao.seed_count(), 1);
+
+    // Remove
+    let empty_domain = soroban_sdk::String::from_str(&env, "");
+    let empty_vr = soroban_sdk::Bytes::new(&env);
+    let pid_rm = t.dao.propose_remove_seed(&t.admin, &identity).unwrap();
+    pass_seed_proposal(&env, &t, pid_rm);
+    t.dao.apply_seed_proposal(&pid_rm, &identity, &empty_domain, &empty_vr).unwrap();
+
+    assert_eq!(t.dao.seed_count(), 0);
+    assert_eq!(t.dao.get_seeds(&0, &10).len(), 0);
+}
+
+#[test]
+fn duplicate_identity_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+    env.ledger().set_timestamp(T0);
+
+    let identity = seed_identity(&env);
+    let domain = soroban_sdk::String::from_str(&env, "node.helphone.io");
+    let vr = fake_vault_root(&env);
+
+    let pid = t.dao.propose_add_seed(&t.admin, &identity, &domain, &vr).unwrap();
+    pass_seed_proposal(&env, &t, pid);
+    t.dao.apply_seed_proposal(&pid, &identity, &domain, &vr).unwrap();
+
+    // Second add with same identity should fail at the proposal step.
+    let result = t.dao.propose_add_seed(&t.admin, &identity, &domain, &vr);
+    assert_eq!(result, Err(DaoError::SeedAlreadyExists));
+}
+
+#[test]
+fn invalid_domain_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+
+    let identity = seed_identity(&env);
+    let vr = fake_vault_root(&env);
+
+    // Empty domain
+    let result = t.dao.propose_add_seed(
+        &t.admin, &identity,
+        &soroban_sdk::String::from_str(&env, ""),
+        &vr,
+    );
+    assert_eq!(result, Err(DaoError::InvalidDomain));
+}
+
+#[test]
+fn invalid_vault_root_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+
+    let identity = seed_identity(&env);
+    let domain = soroban_sdk::String::from_str(&env, "node.helphone.io");
+    // 16 bytes instead of 32
+    let mut short_vr = soroban_sdk::Bytes::new(&env);
+    for i in 0u8..16 { short_vr.push_back(i); }
+
+    let result = t.dao.propose_add_seed(&t.admin, &identity, &domain, &short_vr);
+    assert_eq!(result, Err(DaoError::InvalidVaultRoot));
+}
+
+#[test]
+fn remove_nonexistent_seed_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+
+    let identity = seed_identity(&env);
+    let result = t.dao.propose_remove_seed(&t.admin, &identity);
+    assert_eq!(result, Err(DaoError::SeedNotFound));
+}
+
+#[test]
+fn get_seeds_pagination() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let t = setup(&env);
+    env.ledger().set_timestamp(T0);
+    let vr = fake_vault_root(&env);
+
+    // Add 3 seeds
+    for i in 0u32..3 {
+        let identity = seed_identity(&env);
+        let domain_str = soroban_sdk::format!(&env, "node{}.helphone.io", i);
+        let pid = t.dao.propose_add_seed(&t.admin, &identity, &domain_str, &vr).unwrap();
+        pass_seed_proposal(&env, &t, pid);
+        t.dao.apply_seed_proposal(&pid, &identity, &domain_str, &vr).unwrap();
+    }
+
+    assert_eq!(t.dao.seed_count(), 3);
+    // Page size 2: first page returns 2, second returns 1.
+    let p1 = t.dao.get_seeds(&0, &2);
+    let p2 = t.dao.get_seeds(&2, &2);
+    assert_eq!(p1.len(), 2);
+    assert_eq!(p2.len(), 1);
 }

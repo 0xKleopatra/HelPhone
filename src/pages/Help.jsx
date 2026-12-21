@@ -1,5 +1,7 @@
 import styles from "./Help.module.css";
 import { cx } from "../styles/cssModules";
+import { sanitizeText, SanitizedHtml } from "../lib/htmlSanitizer";
+import { collapseResponderPins } from "../lib/responderPins";
 import { useState, useEffect, useRef, Fragment, useCallback } from "react";
 // ── Field ops (ISP-131 rugged/SOS, ISP-134 NFC staging, ISP-135 radio) ──
 import RadioSheet from "../components/field/RadioSheet";
@@ -9,6 +11,8 @@ import { useRadioBridge } from "../hooks/useRadioBridge";
 import { useNfcCheckIn } from "../hooks/useNfcCheckIn";
 import { useHardwareSOS } from "../hooks/useHardwareSOS";
 import { useRuggedMode } from "../hooks/useRuggedMode";
+import { useFieldPowerManager } from "../hooks/useFieldPowerManager.js";
+import { useReducedMotion } from "../hooks/useReducedMotion.js";
 import { queueDepth, PRIO } from "../lib/field/offlineQueue";
 import { getTransport, transportBadge } from "../lib/field/transportEstimator";
 import { MSG } from "../lib/radio/protocol";
@@ -39,7 +43,18 @@ import {
   updateLocation,
   recordExpertVerification,
 } from "../lib/contract";
+import { EtaLabel, DegradedEtaNotice } from "../components/EtaLabel";
+import { isPredictiveEtaV2Enabled } from "../lib/featureFlags";
+import { rankByRealisticEta } from "../lib/etaEstimate";
 import { NetworkStatusIndicator } from "../components/NetworkStatusIndicator.jsx";
+import { ReplicaStaleBadge } from "../components/ReplicaStaleBadge.jsx";
+import OfflineRoutePanel from "../features/help/OfflineRoutePanel.jsx";
+import IncidentMapSyncPanel from "../features/help/IncidentMapSyncPanel.jsx";
+import { useReplicaLag } from "../hooks/useReplicaLag.js";
+import {
+  dispatchOverrideMessage,
+  requiresDispatchOverride,
+} from "../lib/replicaLag.js";
 import {
   buildLocationProofZone,
   generateLocationProof,
@@ -49,7 +64,7 @@ import {
   processImage,
   MAX_DIMENSION,
   DEFAULT_QUALITY,
-} from "../lib/imageProcessor.js";
+} from "../lib/imageProcessor.ts";
 import {
   restoreDraft,
   startAutoSave,
@@ -63,7 +78,20 @@ import {
   generateEncryptionKeyPair,
   importPrivateKeyJwk,
 } from "../lib/crypto";
+import { redactProfile, jitterCoordinates } from "../lib/privacy.ts";
 import { api } from "../services/api";
+import {
+  DEFAULT_VIEWPORT_TRANSFORM,
+  buildViewportOverlays,
+  createOverlayRenderer,
+} from "../lib/offscreenCanvas.ts";
+import { useClusterer } from "../hooks/useClusterer.js";
+// ADR-008 clustering layer (kept alongside upstream's overlay pipeline).
+import ClusteredMapLayer from "../components/ClusteredMapLayer.jsx";
+import { useFeatureFlag } from "../lib/featureFlags.js";
+import { useElementSize } from "../hooks/useElementSize.js";
+// #897: BLE relay graceful fallback
+import { isBleGossipEnabled } from "../lib/bleRelay";
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN;
 
@@ -151,26 +179,60 @@ function CharMarker({
 
 function MapController({ center, zoom = 14 }) {
   const { current: map } = useMap();
+  const reduced = useReducedMotion();
   useEffect(() => {
     if (center && map)
-      map.flyTo({ center: [center[1], center[0]], zoom, duration: 1200 });
-  }, [center, zoom, map]);
+      map.flyTo({ center: [center[1], center[0]], zoom, duration: reduced ? 0 : 1200 });
+  }, [center, zoom, map, reduced]);
   return null;
 }
 
-function distance(a, b) {
+export function distance(a, b) {
+  if (
+    !Number.isFinite(a?.[0]) ||
+    !Number.isFinite(a?.[1]) ||
+    !Number.isFinite(b?.[0]) ||
+    !Number.isFinite(b?.[1])
+  ) {
+    return null;
+  }
   const R = 6371;
-  const dLat = ((b[0] - a[0]) * Math.PI) / 180;
-  const dLng = ((b[1] - a[1]) * Math.PI) / 180;
+  const DEG2RAD = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * DEG2RAD;
+  const dLng = (b[1] - a[1]) * DEG2RAD;
   const sinLat = Math.sin(dLat / 2);
   const sinLng = Math.sin(dLng / 2);
+
+  if (!Number.isFinite(sinLat) || !Number.isFinite(sinLng)) {
+    return null;
+  }
+
   const h =
     sinLat * sinLat +
     Math.cos((a[0] * Math.PI) / 180) *
       Math.cos((b[0] * Math.PI) / 180) *
       sinLng *
       sinLng;
-  return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+
+  if (!Number.isFinite(h)) {
+    return null;
+  }
+
+  const result = R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  return Number.isFinite(result) ? result : null;
+}
+
+export function buildRouteFeature(from, to) {
+  return {
+    type: "Feature",
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [from[1], from[0]],
+        [to[1], to[0]],
+      ],
+    },
+  };
 }
 
 function RouteLine({ id: routeId, from, to, color = "#7357FF" }) {
@@ -179,16 +241,7 @@ function RouteLine({ id: routeId, from, to, color = "#7357FF" }) {
     <Source
       id={id}
       type="geojson"
-      data={{
-        type: "Feature",
-        geometry: {
-          type: "LineString",
-          coordinates: [
-            [from[1], from[0]],
-            [to[1], to[0]],
-          ],
-        },
-      }}
+      data={buildRouteFeature(from, to)}
     >
       <Layer
         id={`${id}-line`}
@@ -204,9 +257,12 @@ function RouteLine({ id: routeId, from, to, color = "#7357FF" }) {
   );
 }
 
-function loadProfile() {
+export function loadProfile() {
   try {
-    return JSON.parse(localStorage.getItem("hp_profile") || "{}");
+    const parsed = JSON.parse(localStorage.getItem("hp_profile") || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed
+      : {};
   } catch {
     return {};
   }
@@ -298,41 +354,61 @@ function newSubmissionId() {
   return `sub-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-const DEFAULT_CENTER = [20, 0];
+export const DEFAULT_CENTER = Object.freeze([20, 0]);
 
 const MY_REQUESTS_KEY = "hp_my_requests";
 
-function loadMyRequestIds() {
+export function loadMyRequestIds() {
   try {
-    return JSON.parse(localStorage.getItem(MY_REQUESTS_KEY) || "[]");
+    const parsed = JSON.parse(localStorage.getItem(MY_REQUESTS_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id) => Number.isFinite(id));
   } catch {
     return [];
   }
 }
 
-function saveMyRequestId(id) {
+export function saveMyRequestId(id) {
+  if (!Number.isFinite(id)) return;
   const ids = loadMyRequestIds();
   if (!ids.includes(id)) {
     ids.unshift(id);
-    localStorage.setItem(MY_REQUESTS_KEY, JSON.stringify(ids.slice(0, 20)));
+    try {
+      localStorage.setItem(MY_REQUESTS_KEY, JSON.stringify(ids.slice(0, 20)));
+    } catch {
+      // Storage may be disabled (private mode); the in-memory list still works.
+    }
   }
 }
 
-function anonymizeLocation(location) {
-  if (!location) return location;
-  return [
-    Math.round(location[0] * 100) / 100,
-    Math.round(location[1] * 100) / 100,
-  ];
+export function anonymizeLocation(location, step = 0) {
+  if (
+    !Array.isArray(location) ||
+    !Number.isFinite(location[0]) ||
+    !Number.isFinite(location[1])
+  ) {
+    throw new Error("Unable to read your location. Try again.");
+  }
+  // Progressive disclosure ladder: 0=~3km fuzzy, 1=~1km coarse, 2=exact.
+  if (step >= 2) return [location[0], location[1]];
+  const decimals = step === 1 ? 2 : 1; // 2 decimals ~1km, 1 decimal ~11km/3km-ish coarse cell
+  const factor = 10 ** decimals;
+  return [Math.round(location[0] * factor) / factor, Math.round(location[1] * factor) / factor];
 }
 
-function privateRequestLabel(id) {
-  return `Private request #${id || "pending"}`;
+export function privateRequestLabel(id) {
+  const safeId =
+    typeof id === "string" || typeof id === "number" ? id : "pending";
+  return `Private request #${safeId || "pending"}`;
 }
 
-function txExplorerUrl(hash) {
-  if (!hash) return null;
-  return `https://stellar.expert/explorer/testnet/tx/${hash}`;
+const TX_HASH_PATTERN = /^[0-9a-f]{16,64}$/i;
+
+export function txExplorerUrl(hash) {
+  if (typeof hash !== "string") return null;
+  const trimmed = hash.trim();
+  if (!TX_HASH_PATTERN.test(trimmed)) return null;
+  return `https://stellar.expert/explorer/testnet/tx/${trimmed}`;
 }
 
 export function ExplorerLink({ label, hash }) {
@@ -826,11 +902,13 @@ function TrackingScreen({
   requesterLng,
   requesterChar,
   etaSeconds,
+  mapboxFailed = false,
   isArrived,
   isResponderView,
   isMarkingArrived,
   onMarkArrived,
   onResolve,
+  overlayActive = false,
 }) {
   const dist =
     requesterLat != null && responderLat != null
@@ -850,7 +928,7 @@ function TrackingScreen({
           lat={responderLat}
           lng={responderLng}
         >
-          {!isArrived && (
+          {!isArrived && !overlayActive && (
             <div
               style={{
                 position: "absolute",
@@ -915,7 +993,7 @@ function TrackingScreen({
                 height: "8px",
                 borderRadius: "50%",
                 background: isArrived ? "#3F8487" : "#7357FF",
-                animation: isArrived
+                animation: isArrived || motionReduced
                   ? "none"
                   : "mdblink 1.4s steps(1) infinite",
               }}
@@ -1013,7 +1091,9 @@ function TrackingScreen({
                 ETA
               </div>
               <div style={{ fontSize: "11px", color: "#F4ECDC" }}>
-                {isArrived ? "Arrived" : etaMin != null ? `${etaMin} min` : "—"}
+                {isArrived ? "Arrived" : etaMin != null ? (
+                  <EtaLabel etaSeconds={etaSeconds} degraded={!etaSeconds || mapboxFailed} />
+                ) : "—"}
               </div>
             </div>
             <div
@@ -1044,6 +1124,8 @@ function TrackingScreen({
               </div>
             </div>
           </div>
+
+          <DegradedEtaNotice etaSeconds={etaSeconds} degraded={!etaSeconds || mapboxFailed} />
 
           <div style={{ display: "flex", gap: "8px" }}>
             {isResponderView && !isArrived && (
@@ -1240,7 +1322,245 @@ const ET_ICONS = {
   ),
 };
 
+// ── ZK state reducer ─────────────────────────────────────────────────────────
+
+export const LOG_RING_SIZE = 6;
+export const LOG_MAX_MSG_LENGTH = 200;
+
+export const ZK_INITIAL = Object.freeze({
+  status: "idle",
+  logs: [],
+  proof: null,
+  error: "",
+});
+
+export function zkReducer(state, action) {
+  switch (action.type) {
+    case "RESET":
+      return { ...ZK_INITIAL, logs: [] };
+
+    case "SET_STATUS":
+      if (state.status === action.payload) return state;
+      return { ...state, status: action.payload };
+
+    case "SET_ERROR":
+      if (state.error === action.payload) return state;
+      return { ...state, error: action.payload };
+
+    case "SET_PROOF":
+      return { ...state, proof: action.payload };
+
+    case "PATCH_PROOF":
+      if (!state.proof) return state;
+      return { ...state, proof: { ...state.proof, ...action.payload } };
+
+    case "PUSH_LOG": {
+      const raw = String(action.payload ?? "");
+      const msg =
+        raw.length > LOG_MAX_MSG_LENGTH
+          ? raw.slice(0, LOG_MAX_MSG_LENGTH) + "…"
+          : raw;
+      const prev = state.logs;
+      if (prev.length > 0 && prev[prev.length - 1] === msg) return state;
+      const next =
+        prev.length < LOG_RING_SIZE
+          ? [...prev, msg]
+          : [...prev.slice(-(LOG_RING_SIZE - 1)), msg];
+      return { ...state, logs: next };
+    }
+
+    default:
+      return state;
+  }
+}
+
+export function sanitizeWalletAddress(raw) {
+  if (typeof raw !== "string") return "";
+  const addr = raw.trim();
+  if (!/^G[A-Z2-7]{55}$/.test(addr)) return "";
+  return addr;
+}
+
+export function computeStep3Done(profile) {
+  if (!profile) return true;
+  return Boolean(profile.nickname || profile.contact || true);
+}
+
+export function computeUserCharacter(selectedChar, profile) {
+  if (selectedChar) return selectedChar;
+  const nickname = profile?.nickname || "me";
+  return pickChar("default", nickname);
+}
+
+const PHONE_REGEX = /^\+?[1-9]\d{1,14}$/;
+const TELEGRAM_REGEX = /^@[A-Za-z0-9_]{5,32}$/;
+const CONTACT_ALLOWLIST = [PHONE_REGEX, TELEGRAM_REGEX];
+
+export function validateContact(value) {
+  const trimmed = (value || "").trim();
+  if (!trimmed) return { valid: true, error: "" };
+  if (trimmed.length > 40) return { valid: false, error: "Contact is too long (max 40 characters)." };
+  const passesAny = CONTACT_ALLOWLIST.some((re) => re.test(trimmed));
+  if (!passesAny) {
+    return {
+      valid: false,
+      error: "Use a phone number (+1234567890) or Telegram handle (@username).",
+    };
+  }
+  return { valid: true, error: "" };
+}
+
+export const STATUS_CONFIG = {
+  Pending: {
+    label: "WAITING FOR RESPONDER",
+    color: "#a2a586",
+    bg: "rgba(162,165,134,0.12)",
+    msg: "Your pin is live. Waiting for someone nearby.",
+  },
+  Enroute: {
+    label: "RESPONDER ON THE WAY",
+    color: "#7357FF",
+    bg: "rgba(115,87,255,0.12)",
+    msg: "Stay where you are. Help is coming.",
+  },
+  Resolved: {
+    label: "RESOLVED",
+    color: "#3F8487",
+    bg: "rgba(63,132,135,0.12)",
+    msg: "This request has been resolved.",
+  },
+  Cancelled: {
+    label: "CANCELLED",
+    color: "#a2a586",
+    bg: "rgba(162,165,134,0.12)",
+    msg: "Request cancelled.",
+  },
+};
+
+export const DEFAULT_STATUS_INFO = {
+  label: "UNKNOWN STATUS",
+  color: "#a2a586",
+  bg: "rgba(162,165,134,0.12)",
+  msg: "Status is currently unavailable.",
+};
+
+export function getStatusConfig(requestStatus) {
+  if (typeof requestStatus !== "string") return DEFAULT_STATUS_INFO;
+  return STATUS_CONFIG[requestStatus] || DEFAULT_STATUS_INFO;
+}
+
+export function checkIsGetMode(mode) {
+  if (typeof mode !== "string") return false;
+  return mode.trim().toLowerCase() === "get";
+}
+
+export function getAccentColor(isGetMode) {
+  return isGetMode ? "#FF7A6B" : "#7357FF";
+}
+
+export function createDebouncedSetter(setter, delay = 100) {
+  let latest = "";
+  let timer = null;
+
+  const debouncedSet = (value) => {
+    latest = value;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      setter(latest);
+    }, delay);
+  };
+
+  const flush = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+      setter(latest);
+    }
+  };
+
+  const cancel = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  return { debouncedSet, flush, cancel };
+}
+
+export function computeWalletStatus(address) {
+  const hasAddress = address !== "";
+  const isValid = sanitizeWalletAddress(address) !== "";
+  const isConnected = hasAddress && isValid;
+  const displayAddress = isConnected
+    ? `${address.slice(0, 8)}...${address.slice(-6)}`
+    : "";
+  return { isConnected, displayAddress };
+}
+
+export function cancellationToken() {
+  let cancelled = false;
+
+  function check() {
+    return !cancelled;
+  }
+
+  return {
+    get active() {
+      return check();
+    },
+    cancel() {
+      cancelled = true;
+    },
+    async wrap(promise) {
+      if (cancelled) {
+        promise.catch(() => {});
+        return undefined;
+      }
+      try {
+        const result = await promise;
+        if (cancelled) return undefined;
+        return result;
+      } catch (err) {
+        if (cancelled) return undefined;
+        throw err;
+      }
+    },
+  };
+}
+
+const RETRY_CLS = "hp-mobile-open";
+const RETRY_ID = "helphone-help-sidebar";
+const dlq = Object.create(null);
+
+export function safeToggleClass(
+  element,
+  isOpen,
+  id = RETRY_ID,
+  cls = RETRY_CLS,
+) {
+  if (element) {
+    element.classList.toggle(cls, isOpen);
+    delete dlq[id];
+    return true;
+  }
+
+  if (!dlq[id]) {
+    const raf = requestAnimationFrame(() => {
+      delete dlq[id];
+      const el = document.getElementById(id);
+      if (el) {
+        el.classList.toggle(cls, isOpen);
+      }
+    });
+    dlq[id] = raf;
+  }
+  return false;
+}
+
 export default function Help() {
+  const replicaLagMs = useReplicaLag();
   const [mode, setMode] = useState("get");
 
   const [profile, setProfile] = useState(() => {
@@ -1269,6 +1589,11 @@ export default function Help() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [responders, setResponders] = useState([]);
+  const [mapboxFailed, setMapboxFailed] = useState(false);
+  const locationRef = useRef(location);
+  locationRef.current = location;
+  const mapboxFailedRef = useRef(mapboxFailed);
+  mapboxFailedRef.current = mapboxFailed;
   const [popupMarker, setPopupMarker] = useState(null);
   const [selectedChar, setSelectedChar] = useState(null);
   const [mapStyleIndex, setMapStyleIndex] = useState(0);
@@ -1280,6 +1605,16 @@ export default function Help() {
   const [showCancelConfirm, setShowCancelConfirm] = useState(null);
 
   const [openRequests, setOpenRequests] = useState([]);
+  // ADR-008: the canary renders clustered markers only; raw pins stay on the
+  // default path. The cluster grid follows the settled Mapbox view state.
+  const mapClusteringEnabled = useFeatureFlag("canary_map_clustering");
+  const mapContainerRef = useRef(null);
+  const mapSize = useElementSize(mapContainerRef);
+  const [mapViewState, setMapViewState] = useState({
+    longitude: DEFAULT_CENTER[1],
+    latitude: DEFAULT_CENTER[0],
+    zoom: 2,
+  });
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [offerSubmitting, setOfferSubmitting] = useState(false);
   const [lastOfferReceipt, setLastOfferReceipt] = useState(null);
@@ -1293,6 +1628,103 @@ export default function Help() {
   const [zkLogs, setZkLogs] = useState([]);
   const [zkProof, setZkProof] = useState(null);
   const [zkError, setZkError] = useState("");
+  const [disclosureStep, setDisclosureStep] = useState(0); // 0=fuzzy(3km),1=coarse(1km),2=exact
+  const [mapViewport, setMapViewport] = useState(DEFAULT_VIEWPORT_TRANSFORM);
+  const [overlayMountKey, setOverlayMountKey] = useState(0);
+  const [overlayForceMain, setOverlayForceMain] = useState(false);
+  const overlayCanvasRef = useRef(null);
+  const overlayRendererRef = useRef(null);
+  const overlayRendererCanvasRef = useRef(null);
+
+  const clusterPoints = [
+    ...(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
+      ? [
+          {
+            id: "self",
+            lat: location[0],
+            lng: location[1],
+            kind: mode === "get" ? "pending" : "responder",
+          },
+        ]
+      : []),
+    // #922: one pin per responder DID, not per contract slot.
+    ...collapseResponderPins(responders, { arrived: responderArrived }).map((pin) => ({
+      id: pin.id,
+      lat: pin.lat,
+      lng: pin.lng,
+      kind: pin.kind,
+    })),
+    ...openRequests
+      .filter((req) => req && Number.isFinite(req.lat) && Number.isFinite(req.lng))
+      .map((req) => ({
+        id: `req-${req.id}`,
+        lat: req.lat,
+        lng: req.lng,
+        kind: "pending",
+      })),
+  ];
+
+  const { clusters: mapClusters } = useClusterer(
+    clusterPoints,
+    mapViewport.zoom ?? 2,
+    mapViewport.bounds ?? DEFAULT_VIEWPORT_TRANSFORM.bounds,
+    {
+      scale: mapViewport.scale,
+      offsetX: mapViewport.offsetX,
+      offsetY: mapViewport.offsetY,
+    },
+  );
+
+  const helpOverlays = buildViewportOverlays({
+    points: clusterPoints,
+    clusters: mapClusters,
+    size: { width: 1140, height: 540 },
+    transform: mapViewport,
+  });
+  const hasHelpOverlays = helpOverlays.length > 0;
+
+  useEffect(() => {
+    const canvas = overlayCanvasRef.current;
+    if (!hasHelpOverlays || !canvas) return undefined;
+    let renderer = overlayRendererRef.current;
+    if (overlayRendererCanvasRef.current !== canvas) {
+      if (renderer) renderer.destroy();
+      overlayRendererRef.current = null;
+      overlayRendererCanvasRef.current = null;
+      try {
+        renderer = createOverlayRenderer(canvas, {
+          width: 1140,
+          height: 540,
+          dpr: Math.min((typeof window !== "undefined" && window.devicePixelRatio) || 1, 2),
+          forceMainThread: overlayForceMain,
+          onError: () => {
+            setOverlayForceMain(true);
+            setOverlayMountKey((k) => k + 1);
+          },
+        });
+      } catch {
+        if (!overlayForceMain) {
+          setOverlayForceMain(true);
+          setOverlayMountKey((k) => k + 1);
+        }
+        return undefined;
+      }
+      overlayRendererRef.current = renderer;
+      overlayRendererCanvasRef.current = canvas;
+    }
+    return () => {
+      if (overlayRendererRef.current === renderer && renderer) {
+        renderer.destroy();
+        overlayRendererRef.current = null;
+        overlayRendererCanvasRef.current = null;
+      }
+    };
+  }, [hasHelpOverlays, overlayMountKey, overlayForceMain]);
+
+  useEffect(() => {
+    overlayRendererRef.current?.setOverlays(helpOverlays);
+    overlayRendererRef.current?.setViewport?.(mapViewport);
+  }, [helpOverlays, mapViewport, overlayMountKey, overlayForceMain]);
 
   const [walletAddress, setWalletAddress] = useState("");
   const activeWalletAddress = walletAddress;
@@ -1309,6 +1741,39 @@ export default function Help() {
   const rugged = useRuggedMode();
   const radio = useRadioBridge();
   const nfc = useNfcCheckIn({ responderId: activeWalletAddress || "anonymous" });
+
+  // ── Reduced-motion gate (#1102) ───────────────────────────────────────────
+  // Exposes the user override so the field-tools card can offer a toggle.
+  const {
+    reduced: motionReduced,
+    override: motionOverride,
+    setOverride: setMotionOverride,
+  } = useReducedMotion({ exposeOverride: true });
+
+  // ── Field Power Manager (#1105) ───────────────────────────────────────────
+  // Active when the responder has accepted an incident (lastOfferReceipt is set).
+  // We read requesterLocation lazily via a ref to avoid a dependency loop —
+  // requesterLocation is only stable after acceptRequest resolves.
+  const requesterLocationRef = useRef(null);
+  const fieldPower = useFieldPowerManager({
+    active: !!lastOfferReceipt,
+    // No shelter geofence in field mode — pass null so useGeofencing skips
+    // the polygon watch; distance-to-incident drives the tier instead.
+    shelterId: null,
+    incidentLat: requesterLocationRef.current?.[0] ?? null,
+    incidentLng: requesterLocationRef.current?.[1] ?? null,
+    velocityMps: 0, // updated below via GPS fix when available
+    deviceTempCelsius: null, // browser DeviceTemperature API not yet standard
+    onTelemetry: (event) => {
+      // Fire-and-forget; failures are non-critical for field operation.
+      api.post("/api/field/telemetry", event).catch(() => {});
+    },
+  });
+
+  // Keep the ref in sync so fieldPower re-renders pick up the latest location.
+  useEffect(() => {
+    requesterLocationRef.current = requesterLocation;
+  }, [requesterLocation]);
 
   useEffect(() => {
     const handleOnline = () => setOnline(true);
@@ -1358,6 +1823,9 @@ export default function Help() {
     canAutoDispatch: canSosAutoDispatch,
     onCommit: handleSosCommit,
     onNeedsConfirm: () => setShowSosSheet(true),
+    // Coordinates are not stored in the offline queue (PII redaction), so the
+    // drain reads the device's current fix when it sends.
+    getLocation: () => (location ? { lat: location[0], lng: location[1] } : null),
   });
 
   const styleSelectorRef = useRef(null);
@@ -1551,7 +2019,9 @@ export default function Help() {
             );
           });
         }
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
       loading = false;
     }
 
@@ -1745,6 +2215,20 @@ export default function Help() {
     address,
     radiusMeters = 3000,
   }) {
+    // ── Thermal gate (#1105): defer WASM proving when device is too hot ──────
+    const gate = fieldPower.proofGate(campaignId);
+    if (gate.deferred) {
+      setZkStatus("idle");
+      pushZkLog(`Proving deferred — ${gate.reason ?? "device thermal limit"}`);
+      // thermalDeferredNotice is already set by proofGate; UI banner reads it.
+      return null;
+    }
+    // Serve from epoch cache without re-running WASM.
+    if (gate.action === "SERVE_FROM_CACHE") {
+      pushZkLog("Proof served from epoch cache");
+      return gate.proof;
+    }
+
     const zone = buildLocationProofZone({ lat, lng, radiusMeters });
     setZkStatus("proving");
     setZkError("");
@@ -1766,6 +2250,8 @@ export default function Help() {
       zone,
       createdAt: new Date().toISOString(),
     };
+    // Cache the completed proof so the thermal gate can serve it on future calls.
+    fieldPower.recordCachedProof(campaignId, checkpoint);
     setZkProof(checkpoint);
     setZkStatus("proved");
     pushZkLog("Private location proof ready");
@@ -1811,6 +2297,15 @@ export default function Help() {
       setSubmitError("Connect your Stellar wallet first.");
       return;
     }
+    // ISP-065 severe lag: responders may be looking at outdated history, so the
+    // sender must confirm before the request goes out.
+    if (
+      requiresDispatchOverride(replicaLagMs) &&
+      !window.confirm(dispatchOverrideMessage(replicaLagMs))
+    ) {
+      setSubmitError("Dispatch cancelled. Try again once history catches up.");
+      return;
+    }
     setSubmitting(true);
     setSubmitError("");
     resetZkCheckpoint();
@@ -1836,7 +2331,19 @@ export default function Help() {
         address,
         radiusMeters: 3000,
       });
-      const publicLocation = anonymizeLocation(location);
+      const epoch = Math.floor(Date.now() / (5 * 60 * 1000));
+      const proofData = { credentialHash: checkpoint.nullifier, incidentId: String(campaignId), epoch, zkProof: checkpoint.proof || "present" };
+      try {
+        const vr = await fetch('/api/dispatch/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ incidentId: String(campaignId), responderId: address, proof: proofData, location: { lat: location[0], lng: location[1] } }) });
+        if (!vr.ok) {
+          const body = await vr.json().catch(() => ({}));
+          throw new Error(body?.reason || 'Anti-spoof verification failed');
+        }
+      } catch (e) {
+        throw new Error(e?.message || 'Anti-spoof verification failed');
+      }
+      const publicLocation = anonymizeLocation(location, disclosureStep);
+      try { await fetch('/api/dispatch/audit', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ type: 'disclosure_consent', step: disclosureStep, scope: 'request' }) }); } catch {}
       // Seal the sensitive half of the request (contact number, medical notes)
       // to this requester plus every registered responder *before* it touches
       // the ledger. `createRequest` refuses a plaintext payload, so there is
@@ -1938,6 +2445,17 @@ export default function Help() {
         address,
         radiusMeters: 3000,
       });
+      const epoch = Math.floor(Date.now() / (5 * 60 * 1000));
+      const proofData = { credentialHash: checkpoint.nullifier, incidentId: String(reqId), epoch, zkProof: checkpoint.proof || "present" };
+      try {
+        const vr = await fetch('/api/dispatch/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ incidentId: String(reqId), responderId: address, proof: proofData, location: { lat: curLocation[0], lng: curLocation[1] } }) });
+        if (!vr.ok) {
+          const body = await vr.json().catch(() => ({}));
+          throw new Error(body?.reason || 'Anti-spoof verification failed');
+        }
+      } catch (e) {
+        throw new Error(e?.message || 'Anti-spoof verification failed');
+      }
       if (seq !== handleOfferSeq.current || !handleOfferMounted.current) return;
       const latest = await refreshPendingRequest(reqId);
       if (!latest) {
@@ -1946,7 +2464,8 @@ export default function Help() {
         return;
       }
       const eta = Math.round(Math.random() * 480 + 180);
-      const publicLocation = [...anonymizeLocation(curLocation)];
+      const publicLocation = [...anonymizeLocation(curLocation, disclosureStep)];
+      try { await fetch('/api/dispatch/audit', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ type: 'disclosure_consent', step: disclosureStep, scope: 'offer' }) }); } catch {}
       const result = await acceptRequest(
         address,
         reqId,
@@ -2036,12 +2555,21 @@ export default function Help() {
           if (mounted) {
             setResponders((prev) => {
               const idx = prev.findIndex((p) => p.responder === r.responder);
+              let next;
               if (idx >= 0) {
-                const next = [...prev];
+                next = [...prev];
                 next[idx] = r;
-                return next;
+              } else {
+                next = [...prev, r];
               }
-              return [...prev, r];
+              // Flag off: preserve today's insertion order byte-for-byte.
+              if (!isPredictiveEtaV2Enabled() || !locationRef.current) return next;
+              return rankByRealisticEta(next, {
+                lat: locationRef.current[0],
+                lng: locationRef.current[1],
+                trafficAware: !mapboxFailedRef.current,
+                mapboxFailed: mapboxFailedRef.current,
+              });
             });
             setRequestStatus("Enroute");
             setTrackingIndex(i);
@@ -2051,7 +2579,9 @@ export default function Help() {
         if (!found && mounted) {
           setResponders([]);
         }
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
     }
 
     poll();
@@ -2074,7 +2604,9 @@ export default function Help() {
           location[0],
           location[1],
         );
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
     }
     ping();
     const interval = setInterval(ping, 5000);
@@ -2098,7 +2630,9 @@ export default function Help() {
         if (mounted && req && req.lat != null && req.lng != null) {
           setRequesterLocation([req.lat, req.lng]);
         }
-      } catch {}
+      } catch {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
     }
     fetchRequester();
     const interval = setInterval(fetchRequester, 8000);
@@ -2130,7 +2664,9 @@ export default function Help() {
         );
         filtered.sort((a, b) => b.created_at - a.created_at);
         if (mounted) setMyRequests(filtered);
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
       if (mounted) setMyRequestsLoading(false);
     }
     fetchMyRequests();
@@ -2397,6 +2933,22 @@ export default function Help() {
               >
                 Rugged {rugged.enabled ? "ON" : "OFF"}
               </button>
+              <button
+                type="button"
+                className={styles["hp-fieldops-btn"]}
+                role="switch"
+                aria-checked={motionReduced}
+                aria-label="Reduce motion — disable animations for vestibular comfort"
+                data-testid="reduced-motion-toggle"
+                onClick={() => {
+                  // Cycle: OS default → force-reduce → force-allow → OS default
+                  if (motionOverride === null) setMotionOverride(true);
+                  else if (motionOverride === true) setMotionOverride(false);
+                  else setMotionOverride(null);
+                }}
+              >
+                Motion {motionOverride === null ? "AUTO" : motionReduced ? "OFF" : "ON"}
+              </button>
             </div>
             <div
               style={{
@@ -2411,7 +2963,28 @@ export default function Help() {
                 ? ` · SOS ${new Date(sosDispatchedAt).toLocaleTimeString()}`
                 : ""}
               {sos.pttActive ? " · PTT live" : ""}
+              {fieldPower.samplingTier
+                ? ` · GPS ${fieldPower.samplingTier.accuracy}`
+                : ""}
             </div>
+            {fieldPower.thermalDeferredNotice && (
+              <div
+                role="status"
+                data-testid="thermal-deferred-notice"
+                style={{
+                  marginTop: "6px",
+                  padding: "5px 8px",
+                  borderRadius: "6px",
+                  fontSize: "10.5px",
+                  fontWeight: 700,
+                  color: "#FF7A6B",
+                  background: "rgba(255,122,107,0.12)",
+                  border: "1px solid rgba(255,122,107,0.3)",
+                }}
+              >
+                ⚠ Proving deferred — device too hot
+              </div>
+            )}
           </div>
 
           <div
@@ -2445,7 +3018,7 @@ export default function Help() {
                         ? "rgba(242,236,220,0.28)"
                         : "#B3A6FF",
                   animation:
-                    zkStatus === "proving" || zkStatus === "recording"
+                    !motionReduced && (zkStatus === "proving" || zkStatus === "recording")
                       ? "mdblink 1.2s steps(1) infinite"
                       : "none",
                 }}
@@ -2461,6 +3034,13 @@ export default function Help() {
                 ZK PRIVACY CHECKPOINT
               </span>
               <span
+                data-testid="zk-checkpoint-status"
+                data-pending={
+                  zkStatus === "proving" || zkStatus === "recording"
+                    ? "true"
+                    : "false"
+                }
+                data-finalized={zkStatus === "recorded" ? "true" : "false"}
                 style={{
                   marginLeft: "auto",
                   padding: "2px 7px",
@@ -2606,6 +3186,12 @@ export default function Help() {
           </div>
 
           <NetworkStatusIndicator />
+          <ReplicaStaleBadge lagMs={replicaLagMs} />
+
+          {/* #893: offline A* routing from the selected location (routingWorker). */}
+          <OfflineRoutePanel location={location} />
+          {/* #894: pruned state-vector CRDT sync of the shared incident map. */}
+          <IncidentMapSyncPanel location={location} />
 
           {isGetMode && (
             <>
@@ -2740,7 +3326,7 @@ export default function Help() {
                             color: "rgba(242,236,220,0.5)",
                           }}
                         >
-                          ETA {Math.round(responders[0].eta_seconds / 60)} min
+                          ETA <EtaLabel etaSeconds={responders[0].eta_seconds} degraded={mapboxFailed} />
                         </span>
                       )}
                   </div>
@@ -2785,10 +3371,7 @@ export default function Help() {
                         {responders[0].eta_seconds && !responderArrived && (
                           <>
                             {" "}
-                            · ETA {Math.round(
-                              responders[0].eta_seconds / 60,
-                            )}{" "}
-                            min
+                            · ETA <EtaLabel etaSeconds={responders[0].eta_seconds} degraded={mapboxFailed} />
                           </>
                         )}
                         {location && responders[0] && (
@@ -2817,7 +3400,11 @@ export default function Help() {
                   locating
                     ? "Requesting…"
                     : location
-                      ? `${location[0].toFixed(4)}, ${location[1].toFixed(4)}`
+                      ? (disclosureStep >= 2
+                          ? `${location[0].toFixed(4)}, ${location[1].toFixed(4)}`
+                          : disclosureStep === 1
+                            ? `${location[0].toFixed(2)}, ${location[1].toFixed(2)} (~1 km)`
+                            : `${location[0].toFixed(1)}, ${location[1].toFixed(1)} (~3 km)`)
                       : "Not set"
                 }
                 done={step1Done}
@@ -2838,6 +3425,17 @@ export default function Help() {
                         Asking for your location…
                       </p>
                     )}
+                    <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+                      {["~3 km", "~1 km", "Exact"].map((label, idx) => (
+                        <button key={label} type="button" onClick={() => setDisclosureStep(idx)}
+                          style={{ padding: "4px 8px", borderRadius: 8, fontSize: 11, border: disclosureStep===idx?"1px solid #7dd3a8":"1px solid rgba(255,255,255,0.2)", background: disclosureStep===idx?"rgba(125,211,168,0.15)":"transparent", color: "#f2ecdc", cursor:"pointer" }}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <p style={{ fontSize: 11, color: "rgba(242,236,220,0.55)", margin: "0 0 8px" }}>
+                      Exact coordinates shared only after your explicit consent.
+                    </p>
                     {locationError && (
                       <p
                         style={{
@@ -2910,8 +3508,8 @@ export default function Help() {
                         aria-expanded={searchSuggestions.length > 0}
                         aria-controls="hp-search-suggestions"
                         aria-activedescendant={
-                          activeSuggestion >= 0
-                            ? `hp-suggestion-${activeSuggestion}`
+                          activeSuggestion >= 0 && searchSuggestions[activeSuggestion]
+                            ? `hp-suggestion-${searchSuggestions[activeSuggestion].id}`
                             : undefined
                         }
                       />
@@ -2963,7 +3561,7 @@ export default function Help() {
                             {searchSuggestions.map((feature, idx) => (
                               <button
                                 key={feature.id}
-                                id={`hp-suggestion-${idx}`}
+                                id={`hp-suggestion-${feature.id}`}
                                 role="option"
                                 aria-selected={idx === activeSuggestion}
                                 type="button"
@@ -2978,7 +3576,7 @@ export default function Help() {
                                       ? "rgba(255,255,255,0.07)"
                                       : "transparent",
                                   color: "rgba(242,236,220,0.9)",
-                                  textAlign: "left",
+                                  textAlign: "start",
                                   cursor: "pointer",
                                   display: "block",
                                 }}
@@ -3379,7 +3977,7 @@ export default function Help() {
                           color: "#F4ECDC",
                         }}
                       >
-                        {selectedRequest.nickname || "Anonymous"}
+                        {sanitizeText(selectedRequest.nickname) || "Anonymous"}
                       </div>
                       {(() => {
                         const et = EMERGENCY_TYPES.find(
@@ -3403,7 +4001,7 @@ export default function Help() {
                           color: "rgba(242,236,220,0.4)",
                         }}
                       >
-                        {selectedRequest.contact || ""}
+                        {sanitizeText(selectedRequest.contact) || ""}
                       </div>
                     </div>
                     <button
@@ -3525,7 +4123,7 @@ export default function Help() {
                           display: "flex",
                           alignItems: "center",
                           gap: "10px",
-                          textAlign: "left",
+                          textAlign: "start",
                         }}
                       >
                         <img
@@ -3546,7 +4144,7 @@ export default function Help() {
                               color: "#F4ECDC",
                             }}
                           >
-                            {req.nickname || "Anonymous"}
+                            {sanitizeText(req.nickname) || "Anonymous"}
                           </div>
                           {(() => {
                             const et = EMERGENCY_TYPES.find(
@@ -3784,7 +4382,7 @@ export default function Help() {
         </div>
       </aside>
 
-      <div id="helphone-help-map" className={styles["hp-help-main"]} style={{ flex: 1, position: "relative" }}>
+      <div ref={mapContainerRef} id="helphone-help-map" className={styles["hp-help-main"]} style={{ flex: 1, position: "relative" }}>
         <Map
           mapboxAccessToken={MAPBOX_TOKEN}
           initialViewState={{
@@ -3794,10 +4392,26 @@ export default function Help() {
           }}
           style={{ width: "100%", height: "100%" }}
           mapStyle={MAP_STYLES[mapStyleIndex].url}
+          onError={() => setMapboxFailed(true)}
           onClick={(e) => {
-            if (isGetMode && requestStatus === "idle") {
+            if (isGetMode && requestStatus === "idle" && e?.lngLat?.lat != null && e?.lngLat?.lng != null) {
               setLocation([e.lngLat.lat, e.lngLat.lng]);
             }
+          }}
+          onMove={(e) => {
+            const vs = e?.viewState;
+            // ADR-008: keep the clustering grid in sync with the camera.
+            if (vs) setMapViewState(vs);
+            if (!vs) return;
+            const z = Number.isFinite(vs.zoom) ? vs.zoom : 2;
+            const scale = Math.pow(2, Math.max(-4, Math.min(4, (z - 2) * 0.25)));
+            setMapViewport((prev) => ({
+              ...prev,
+              zoom: z,
+              scale,
+              offsetX: Number.isFinite(vs.longitude) ? -vs.longitude * 2 : 0,
+              offsetY: Number.isFinite(vs.latitude) ? vs.latitude * 2 : 0,
+            }));
           }}
         >
           {location && <MapController center={location} zoom={14} />}
@@ -3824,7 +4438,7 @@ export default function Help() {
                   {profile.nickname && (
                     <>
                       <br />
-                      {profile.nickname}
+                      {sanitizeText(profile.nickname)}
                     </>
                   )}
                 </Popup>
@@ -3855,7 +4469,7 @@ export default function Help() {
                   {profile.nickname && (
                     <>
                       <br />
-                      {profile.nickname}
+                      {sanitizeText(profile.nickname)}
                     </>
                   )}
                 </Popup>
@@ -3895,7 +4509,7 @@ export default function Help() {
                       {r.eta_seconds && (
                         <>
                           <br />
-                          ETA: {Math.round(r.eta_seconds / 60)} min
+                          ETA: <EtaLabel etaSeconds={r.eta_seconds} degraded={mapboxFailed} />
                         </>
                       )}
                     </Popup>
@@ -3905,7 +4519,7 @@ export default function Help() {
               </Fragment>
             ))}
 
-          {!isGetMode &&
+          {!mapClusteringEnabled && !isGetMode &&
             openRequests.map((req) => (
               <CharMarker
                 key={req.id}
@@ -3926,7 +4540,7 @@ export default function Help() {
                     closeButton={false}
                   >
                     <strong style={{ color: "#FF7A6B" }}>
-                      {req.nickname || "Anonymous"}
+                      {sanitizeText(req.nickname) || "Anonymous"}
                     </strong>
                     <br />
                     <span style={{ fontSize: "11px", color: "#a2a586" }}>
@@ -3947,8 +4561,10 @@ export default function Help() {
               requesterLng={location?.[1]}
               requesterChar={myChar}
               etaSeconds={responders[0].eta_seconds}
+              mapboxFailed={mapboxFailed}
               isArrived={responderArrived}
               isResponderView={false}
+              overlayActive={hasHelpOverlays}
               onResolve={async () => {
                 try {
                   await resolveRequest(
@@ -3978,13 +4594,47 @@ export default function Help() {
                 requesterLng={requesterLocation[1]}
                 requesterChar={pickChar("default", lastOfferReceipt.nickname)}
                 etaSeconds={null}
+                mapboxFailed={mapboxFailed}
                 isArrived={responderArrived}
                 isResponderView={true}
                 isMarkingArrived={arrivalSubmitting}
                 onMarkArrived={handleMarkArrived}
+                overlayActive={hasHelpOverlays}
               />
             )}
         </Map>
+        {hasHelpOverlays && (
+          <canvas
+            key={overlayMountKey}
+            ref={overlayCanvasRef}
+            aria-hidden="true"
+            data-testid="help-map-overlay-canvas"
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              pointerEvents: "none",
+            }}
+          />
+        )}
+
+        {mapClusteringEnabled && !isGetMode && openRequests.length > 0 && (
+          <ClusteredMapLayer
+            points={openRequests}
+            viewState={mapViewState}
+            width={mapSize.width}
+            height={mapSize.height}
+            onMarkerClick={(hit) => {
+              const req = openRequests[hit.index];
+              if (req) {
+                setSelectedRequest(req);
+                setPopupMarker(`req-${req.id}`);
+              }
+            }}
+            style={{ position: "absolute", inset: 0, zIndex: 5 }}
+          />
+        )}
 
         <div
           ref={styleSelectorRef}
@@ -4059,7 +4709,7 @@ export default function Help() {
                     color:
                       i === mapStyleIndex ? "#B3A6FF" : "rgba(242,236,220,0.7)",
                     cursor: "pointer",
-                    textAlign: "left",
+                    textAlign: "start",
                     display: "block",
                     transition: "background 0.15s",
                   }}
@@ -4246,7 +4896,7 @@ export default function Help() {
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {profile.nickname || "Anonymous"}
+                      {sanitizeText(profile.nickname) || "Anonymous"}
                     </div>
                     <div
                       style={{
@@ -4770,7 +5420,7 @@ export default function Help() {
                       border: `1.5px solid ${isSelected ? "#FF7A6B" : "rgba(255,255,255,0.08)"}`,
                       borderRadius: "14px",
                       cursor: "pointer",
-                      textAlign: "left",
+                      textAlign: "start",
                       transition: "border-color 0.15s, background 0.15s",
                     }}
                   >

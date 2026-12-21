@@ -7,6 +7,13 @@
  * 3. Thermal-Aware WASM Proving with Epoch-Cache Reuse
  * 4. Transient Audio Wakelock Budgeting (zero permanent wakelocks)
  * 5. Mass-Wake Reconnection Coalescing with Exponential Jitter
+ *
+ * Integration entry-point: use the `useFieldPowerManager` React hook
+ * (src/hooks/useFieldPowerManager.js) to wire this engine into field-mode UI.
+ * That hook feeds geofence state from useGeofencing, resolves sampling tiers
+ * from live position + incident distance, gates ZK proofs behind the thermal
+ * threshold, and emits anonymised battery/thermal telemetry to the fleet
+ * dashboard (issue #1105).
  */
 
 export const PresenceState = {
@@ -152,5 +159,43 @@ export class PowerManager {
     const jitter = Math.floor(Math.random() * maxJitterMs);
     const exponential = Math.min(baseDelayMs * Math.pow(1.5, attempt - 1), 10000);
     return Math.min(exponential + jitter, 15000);
+  }
+
+  /**
+   * Map a raw device temperature in Celsius to a ThermalState enum value.
+   *
+   * Thresholds match the Android thermal API tiers:
+   *   NOMINAL  < 36 °C  — normal background operation
+   *   FAIR     < 40 °C  — elevated but proving still allowed
+   *   SERIOUS  < 45 °C  — defer non-critical WASM work (42 °C device hits here)
+   *   CRITICAL ≥ 45 °C  — shed all discretionary CPU immediately
+   *
+   * @param {number} celsius
+   * @returns {string} ThermalState value
+   */
+  getThermalStateForTemp(celsius) {
+    if (celsius >= 45) return ThermalState.CRITICAL;
+    if (celsius >= 40) return ThermalState.SERIOUS;
+    if (celsius >= 36) return ThermalState.FAIR;
+    return ThermalState.NOMINAL;
+  }
+
+  /**
+   * Emit anonymised battery/thermal telemetry suitable for the fleet dashboard.
+   * Strips exact coordinates — only tier, thermal state and battery level are
+   * forwarded (issue #1105 requirement: "without exact location").
+   *
+   * @param {{samplingTier: string, thermalState: string, batteryLevel?: number, insideGeofence?: boolean|null}} reading
+   * @returns {{ event: string, samplingTier: string, thermalState: string, batteryLevel: number|null, insideGeofence: boolean|null, ts: number }}
+   */
+  buildTelemetryEvent({ samplingTier, thermalState, batteryLevel = null, insideGeofence = null }) {
+    return {
+      event: "field_power_telemetry",
+      samplingTier,
+      thermalState,
+      batteryLevel,       // 0–1 fraction or null when Battery API unavailable
+      insideGeofence,     // boolean or null; never lat/lng
+      ts: Date.now(),
+    };
   }
 }

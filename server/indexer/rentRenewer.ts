@@ -1,4 +1,5 @@
 import { rpc, TransactionBuilder, Networks, Contract } from '@stellar/stellar-sdk';
+import type { SorobanCostSummary } from '../../src/lib/soroban-state-mgmt.ts';
 
 const TTL_THRESHOLD_LEDGERS = 10_000;
 const EXTEND_TO_LEDGERS = 100_000;
@@ -9,6 +10,13 @@ export interface RentRenewalResult {
   renewed: boolean;
   txHash?: string;
   error?: string;
+  skippedReason?: 'not_due' | 'subsidy_exhausted' | 'not_found' | 'error';
+  priorityScore?: number;
+}
+
+export interface RentRenewalPolicy {
+  budgetUnits?: number;
+  costSummary?: SorobanCostSummary;
 }
 
 export class RentRenewer {
@@ -30,16 +38,22 @@ export class RentRenewer {
     return (entry.liveUntilLedgerSeq ?? 0) - currentLedger.sequence;
   }
 
-  async renewIfNeeded(contractId: string, sourceKeypair: any): Promise<RentRenewalResult> {
+  async renewIfNeeded(contractId: string, sourceKeypair: any, policy: RentRenewalPolicy = {}): Promise<RentRenewalResult> {
     try {
       const ttl = await this.checkTtl(contractId);
+      const summaryEntry = policy.costSummary?.entries.find((e) => e.key === contractId);
+      const priorityScore = summaryEntry?.priorityScore;
 
       if (ttl < 0) {
-        return { key: contractId, previousTtl: ttl, renewed: false, error: 'Key not found' };
+        return { key: contractId, previousTtl: ttl, renewed: false, error: 'Key not found', skippedReason: 'not_found', priorityScore };
+      }
+
+      if (summaryEntry && !summaryEntry.renewable) {
+        return { key: contractId, previousTtl: ttl, renewed: false, skippedReason: 'subsidy_exhausted', priorityScore, error: 'Rent subsidy exhausted' };
       }
 
       if (ttl >= TTL_THRESHOLD_LEDGERS) {
-        return { key: contractId, previousTtl: ttl, renewed: false };
+        return { key: contractId, previousTtl: ttl, renewed: false, skippedReason: 'not_due', priorityScore };
       }
 
       const account = await this.server.getAccount(sourceKeypair.publicKey());
@@ -60,6 +74,7 @@ export class RentRenewer {
         previousTtl: ttl,
         renewed: true,
         txHash: response.hash,
+        priorityScore,
       };
     } catch (error) {
       return {
@@ -67,6 +82,7 @@ export class RentRenewer {
         previousTtl: -1,
         renewed: false,
         error: error instanceof Error ? error.message : String(error),
+        skippedReason: 'error',
       };
     }
   }
@@ -83,10 +99,15 @@ export class RentRenewer {
     );
   }
 
-  async scanAndRenewAll(contractIds: string[], sourceKeypair: any): Promise<RentRenewalResult[]> {
+  async scanAndRenewAll(contractIds: string[], sourceKeypair: any, policy: RentRenewalPolicy = {}): Promise<RentRenewalResult[]> {
+    const ordered = [...contractIds].sort((a, b) => {
+      const pa = policy.costSummary?.entries.find((e) => e.key === a)?.priorityScore ?? 0;
+      const pb = policy.costSummary?.entries.find((e) => e.key === b)?.priorityScore ?? 0;
+      return pb - pa || a.localeCompare(b);
+    });
     const results: RentRenewalResult[] = [];
-    for (const id of contractIds) {
-      results.push(await this.renewIfNeeded(id, sourceKeypair));
+    for (const id of ordered) {
+      results.push(await this.renewIfNeeded(id, sourceKeypair, policy));
     }
     return results;
   }
