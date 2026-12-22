@@ -563,7 +563,7 @@ export async function resolveRequest(requester, requestId, wallet) {
     .setTimeout(30)
     .build()
 
-  await sendWrite(tx, wallet, 'resolve_request')
+  return await sendWrite(tx, wallet, 'resolve_request')
 }
 
 export async function cancelRequest(requester, requestId, wallet) {
@@ -583,7 +583,7 @@ export async function cancelRequest(requester, requestId, wallet) {
     .setTimeout(30)
     .build()
 
-  await sendWrite(tx, wallet, 'cancel_request')
+  return await sendWrite(tx, wallet, 'cancel_request')
 }
 
 export async function recordExpertVerification(walletAddress, action, txHash, proofFingerprint, wallet) {

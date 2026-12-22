@@ -5,6 +5,7 @@ import { KitEventType } from '@creit-tech/stellar-wallets-kit/types'
 import Map, { Marker, Popup, Source, Layer, NavigationControl, useMap } from 'react-map-gl/mapbox'
 import 'mapbox-gl/dist/mapbox-gl.css'
 import { getRequest, getActiveRequests, getResponder, getResponderCount, createRequest, acceptRequest, markArrived, resolveRequest, cancelRequest, getRanking, ensureAccountFunded, updateLocation, recordExpertVerification } from '../lib/contract'
+import { executeDispatchMutation } from '../lib/dispatchTimeline'
 import { buildLocationProofZone, generateLocationProof, shortProofId } from '../lib/zk'
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN
@@ -996,14 +997,19 @@ export default function Help() {
         radiusMeters: 3000,
       })
       const publicLocation = anonymizeLocation(location)
-      const { requestId: id, hash } = await createRequest(
-        address,
-        publicLocation[0], publicLocation[1],
-        emergencyType,
-        '',
-        '',
-        StellarWalletsKit
-      )
+      const { requestId: id, hash } = await executeDispatchMutation({
+        incidentId: 'new-request',
+        operation: 'create_request',
+        resolveIncidentId: result => result?.requestId,
+        execute: () => createRequest(
+          address,
+          publicLocation[0], publicLocation[1],
+          emergencyType,
+          '',
+          '',
+          StellarWalletsKit
+        ),
+      })
       setRequestId(id)
       setRequestStatus('Pending')
       saveMyRequestId(id)
@@ -1025,7 +1031,11 @@ export default function Help() {
     // [Refactor] Overhaul prevStatus to prevent stale closures causing ghost renders
     const prevStatus = requestStatus
     try {
-      await cancelRequest(address, requestId, StellarWalletsKit)
+      await executeDispatchMutation({
+        incidentId: requestId,
+        operation: 'cancel_request',
+        execute: () => cancelRequest(address, requestId, StellarWalletsKit),
+      })
       setRequestStatus('Cancelled')
     } catch (err) {
       setRequestStatus(prevStatus)
@@ -1067,13 +1077,17 @@ export default function Help() {
       }
       const eta = Math.round(Math.random() * 480 + 180)
       const publicLocation = [...anonymizeLocation(curLocation)]
-      const result = await acceptRequest(
-        address,
-        reqId,
-        publicLocation[0], publicLocation[1],
-        eta,
-        StellarWalletsKit
-      )
+      const result = await executeDispatchMutation({
+        incidentId: reqId,
+        operation: 'accept_request',
+        execute: () => acceptRequest(
+          address,
+          reqId,
+          publicLocation[0], publicLocation[1],
+          eta,
+          StellarWalletsKit
+        ),
+      })
       if (!handleOfferMounted.current) return
       setSelectedRequest(null)
       setLastOfferReceipt({
@@ -1813,7 +1827,11 @@ export default function Help() {
               isResponderView={false}
               onResolve={async () => {
                 try {
-                  await resolveRequest(activeWalletAddress, requestId, StellarWalletsKit)
+                  await executeDispatchMutation({
+                    incidentId: requestId,
+                    operation: 'resolve_request',
+                    execute: () => resolveRequest(activeWalletAddress, requestId, StellarWalletsKit),
+                  })
                   setRequestStatus('Resolved')
                 } catch (err) {
                   alert('Could not resolve: ' + (err.message || ''))
