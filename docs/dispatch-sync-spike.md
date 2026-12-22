@@ -1,32 +1,30 @@
 # Dispatch idempotency and offline-sync spike
 
-**Status:** Initial repository-aligned spike; production acceptance criteria remain blocked by missing architecture.
+**Status:** Partial integration spike; server-enforced exactly-once and causal fencing remain follow-up work.
 
-## Findings from this checkout
+## Current architecture
 
-The supplied task description does not match the repository currently checked out. `src/lib/syncManager.ts`, `src/lib/secureStorage.ts`, `src/services/storageEngine.js`, `src/service-worker.js`, `src/lib/swChannel.ts`, the Yjs/CRDT modules, `server/routes/`, a database/migration layer, Playwright, and the two referenced ADRs were absent when this investigation began. There is no `Help.tsx` twin; the active UI is `src/pages/Help.jsx`.
+The merged integration branch provides the previously missing offline components: `src/lib/syncManager.ts` and `src/lib/crashRecovery.ts` coordinate local dispatch journaling and recovery; `src/services/storageEngine.js` provides storage backends; `src/lib/swChannel.ts` elects a Web-Locks leader; `src/lib/crdt.ts` and `src/services/crdtSync.js` synchronize map state; and `server/routes/sync.ts` accepts CRDT operations. The active UI remains `src/pages/Help.jsx`, and the canonical Soroban client is now `src/lib/contract.ts` (the obsolete `contract.js` twin was removed by the integration branch).
 
-The actual request lifecycle is different: `handleSubmit`, `handleOffer`, cancellation, and resolution in `src/pages/Help.jsx` invoke functions from `src/lib/contract.js`. That module builds and signs Soroban transactions against the configured Stellar testnet contract. The server in `server/index.js` only runs the Noir proof endpoint and health checks; it does not ingest dispatch mutations or persist requests. Dispatch data is currently on-chain, not in Postgres.
+The sync route currently deduplicates `(device_id, seq)` in an in-memory `Set`. This helps in-process retries but does not survive server restart, does not enforce a seven-day retention window, and is not an atomic database uniqueness guarantee. The existing sync route is a CRDT transport, not an authoritative dispatch transition service. The Soroban contract still provides the authoritative request state and validates some status preconditions, but it does not accept client mutation IDs or causal sequences.
 
-The current Rust contract at `contract/contracts/helphone-contract/src/lib.rs` stores request state and enforces some transition preconditions (`accept_request` requires Pending, `cancel_request` requires Pending, and `resolve_request` requires Enroute). It does not accept a client mutation ID or causal sequence, keep a mutation-result registry, return repair payloads, or provide an append-only transition history. Contract-level exactly-once behavior cannot be added by changing a browser-only dedup key; it requires an ABI/storage change and a compatible deployed contract.
+`docs/adr/ADR-004-offgrid-map-sync.md` and `docs/adr/ADR-007-offline-storage.md` now contain the integration branch's substantive CRDT-pruning and storage decisions. ADR-004 selects a bounded state-vector LWW map rather than Yjs for structured incident data; ADR-007 documents IndexedDB batching, crash-atomic journal order, and Web-Locks/owner-worker considerations. These decisions replace the earlier placeholder ADR drafts.
 
-This means the requested double-drain and Yjs-vs-outbox reproductions cannot presently run against this repo: there is no outbox, background sync participant, CRDT document, dispatch HTTP API, or Playwright setup to exercise. Similarly, a seven-day SQL unique index and server ingest ID are inapplicable to the existing chain write path. Retrying an ambiguous write after an RPC timeout is specifically risky because a transaction may have committed even if the client did not receive confirmation.
+## Added timeline instrumentation
 
-## Implemented spike slice
+`src/lib/dispatchTimeline.js` generates UUIDv7 IDs, serializes same-incident local writes with Web Locks where available, records a monotonically increasing local causal sequence, and stores bounded, privacy-minimized events. It is wired around request creation, accept, cancel, and resolve in `src/pages/Help.jsx`; `src/lib/contract.ts` now returns cancel/resolve transaction results so the timeline can capture the Stellar transaction hash. The helper records uncertain outcomes after transport errors and does not store coordinates or profile fields.
 
-`src/lib/dispatchTimeline.js` now generates UUIDv7 mutation identifiers, serializes same-incident writes with the Web Locks API when available, assigns a local causal sequence, and records bounded local correlation events. The helper is integrated around request creation, accept, cancel, and resolve flows in `src/pages/Help.jsx`. The timeline associates local sequence and mutation ID with the returned Stellar transaction hash, marks network-error outcomes as uncertain, and intentionally excludes coordinates/profile data. It falls back to tab-local serialization on browsers without Web Locks and marks that reduced coordination level in the event.
+The timeline is client-side observability only. The generated mutation ID and sequence are not included in the Soroban contract invocation or enforced by the sync server. localStorage is best-effort, and browsers without Web Locks only get same-tab serialization. A transaction hash is a chain correlation value, not a server ingest ID. Consequently this work does not claim exactly-once delivery or durable offline dispatch.
 
-This instrumentation is not server-side idempotency, durable outbox storage, causal fencing, or an exactly-once guarantee. The current contract ABI does not receive or enforce the generated ID/sequence, localStorage is best-effort, and the transaction hash is a chain correlation identifier rather than a server ingest ID. These limits are captured in the proposed ADR amendments at `docs/adr/ADR-004-offgrid-map-sync.md` and `docs/adr/ADR-007-offline-storage.md`.
+## Remaining work for the P0 acceptance criteria
 
-## Follow-up needed for the full P0 request
+1. Extend the authoritative dispatch mutation contract to carry one stable mutation ID and per-incident causal sequence end-to-end.
+2. Replace the in-memory sync dedup set with durable, atomic persistence and a retention/purge policy; coordinate this with the direct-to-Soroban authority model.
+3. Return a repair payload on stale transitions and make the client apply it to both its journal and CRDT document; field authority must follow ADR-004.
+4. Ensure ambiguous Soroban writes are reconciled by their original mutation identity instead of retried as new mutations.
+5. Add Playwright multi-tab/service-worker kill-retry-reorder coverage, including 72-hour replay simulation and timeline completeness assertions.
+6. Measure 50-item drain latency under network throttling and test crash recovery after a tab/SW termination.
 
-1. Decide whether dispatch remains direct-to-Soroban or moves behind an authenticated dispatch service; the server and database architecture differs materially between those choices.
-2. If retaining Soroban, add an upgrade-compatible mutation registry keyed by incident and UUIDv7, store original results, enforce per-incident causal sequences, and test deployment compatibility before switching the frontend ABI.
-3. If adding a server API, define authentication/authorization, database schema, durable dedup retention and purge semantics, and atomic transition plus outbox handling before exposing `/api/sync`.
-4. Add a real offline persistence layer, service worker lifecycle/ownership protocol, and explicit recovery of pending versus ambiguous transactions.
-5. Introduce a CRDT only for fields that need collaboration; keep dispatch-authority fields under the transition-log hierarchy in ADR-004.
-6. Add Playwright and deterministic multi-tab/service-worker chaos infrastructure only after the actual background sync path exists. Current unit coverage checks the local instrumentation, not browser/service-worker chaos, server dedup, 72-hour replay, or production performance.
+## Validation
 
-## Validation available in this repository
-
-Run `npm test` and `npm run build`. Rust contract tests can be run with `cargo test --manifest-path contract/Cargo.toml` where the Rust target/toolchain is installed. There is currently no server feature test script or browser chaos harness in `package.json`.
+Use the repository's `npm test`, `npm run build`, `npm run test:server-features`, and available Playwright scripts. The new `test/dispatch-timeline.test.js` covers UUIDv7 format, local sequence/correlation, lock serialization, and ambiguous failure marking; it is not a substitute for browser chaos or server dedup tests.
