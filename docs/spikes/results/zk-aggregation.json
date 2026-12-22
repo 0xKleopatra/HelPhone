@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "runs": [
+    {
+      "schemaVersion": 1,
+      "mode": "aggregation",
+      "execution": "deterministic in-memory simulation; no testnet transactions or wallet are used",
+      "killWalletMidflight": true,
+      "replayWorkers": 2,
+      "dispatchCount": 3,
+      "confirmedCount": 3,
+      "duplicateConfirmedCount": 0,
+      "contractExecutions": 3,
+      "elapsedMs": 83,
+      "receipts": [
+        {
+          "dispatchUuid": "spike-0001",
+          "status": "confirmed",
+          "idempotencyKey": "e5ce81360ecfee944321a19787728ae4aba028cab6929e9f6153796ef3540651",
+          "nullifierReused": true,
+          "walletCalls": 2,
+          "contractExecutionCount": 1,
+          "confirmedHash": "e5ce81360ecfee944321a19787728ae4aba028cab6929e9f6153796ef3540651",
+          "ledger": 1000,
+          "confirmed": true,
+          "duplicateConfirmed": false,
+          "events": [
+            "dispatch-begun",
+            "proof-ready",
+            "submit-started",
+            "submit-error",
+            "submitted-pending",
+            "retry-primary",
+            "submit-started",
+            "submitted-pending",
+            "confirmed"
+          ]
+        },
+        {
+          "dispatchUuid": "spike-0002",
+          "status": "confirmed",
+          "idempotencyKey": "6c6cb510f1f27259aaae7e9dad777d01ef8a4e5d6497174ada05e2cb248e09ae",
+          "nullifierReused": true,
+          "walletCalls": 2,
+          "contractExecutionCount": 1,
+          "confirmedHash": "6c6cb510f1f27259aaae7e9dad777d01ef8a4e5d6497174ada05e2cb248e09ae",
+          "ledger": 1001,
+          "confirmed": true,
+          "duplicateConfirmed": false,
+          "events": [
+            "dispatch-begun",
+            "proof-ready",
+            "submit-started",
+            "submit-error",
+            "submitted-pending",
+            "retry-primary",
+            "submit-started",
+            "submitted-pending",
+            "confirmed"
+          ]
+        },
+        {
+          "dispatchUuid": "spike-0003",
+          "status": "confirmed",
+          "idempotencyKey": "2417a86e40efedc97bbadd1c83011e3102874f39f07bb19204d37154088a50f9",
+          "nullifierReused": true,
+          "walletCalls": 2,
+          "contractExecutionCount": 1,
+          "confirmedHash": "2417a86e40efedc97bbadd1c83011e3102874f39f07bb19204d37154088a50f9",
+          "ledger": 1002,
+          "confirmed": true,
+          "duplicateConfirmed": false,
+          "events": [
+            "dispatch-begun",
+            "proof-ready",
+            "submit-started",
+            "submit-error",
+            "submitted-pending",
+            "retry-primary",
+            "submit-started",
+            "submitted-pending",
+            "confirmed"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "mode": "submit-race",
+      "execution": "deterministic in-memory simulation; no testnet transactions or wallet are used",
+      "killWalletMidflight": false,
+      "replayWorkers": 2,
+      "dispatchCount": 1,
+      "confirmedCount": 1,
+      "duplicateConfirmedCount": 0,
+      "contractExecutions": 1,
+      "elapsedMs": 18,
+      "receipts": [
+        {
+          "dispatchUuid": "spike-0001",
+          "status": "confirmed",
+          "idempotencyKey": "e5ce81360ecfee944321a19787728ae4aba028cab6929e9f6153796ef3540651",
+          "nullifierReused": true,
+          "walletCalls": 1,
+          "contractExecutionCount": 1,
+          "confirmedHash": "e5ce81360ecfee944321a19787728ae4aba028cab6929e9f6153796ef3540651",
+          "ledger": 1000,
+          "confirmed": true,
+          "duplicateConfirmed": false,
+          "events": [
+            "dispatch-begun",
+            "proof-ready",
+            "submit-started",
+            "submitted-pending",
+            "confirmed"
+          ]
+        }
+      ]
+    }
+  ]
+}

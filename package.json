@@ -12,7 +12,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "spike:zk": "node scripts/spikes/zk_aggregation_benchmark.js"
   },
   "keywords": [],
   "author": "",

@@ -38,6 +38,17 @@ import {
   generateLocationProof,
   shortProofId,
 } from "../lib/zk";
+import {
+  CHECKPOINT_STATES,
+  buildExpertLink,
+  canRetry,
+  canRetryRecord,
+  isWalletDisconnectError,
+  newDispatchUuid,
+  proofPatchFromRow,
+} from "../lib/submissionLifecycle";
+import { createCheckpointReconciler } from "../lib/checkpointReconciler";
+import { createOutboxStore } from "../lib/outbox";
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN;
 
@@ -218,14 +229,49 @@ function privateRequestLabel(id) {
   return `Private request #${id || "pending"}`;
 }
 
-function txExplorerUrl(hash) {
-  if (!hash) return null;
-  return `https://stellar.expert/explorer/testnet/tx/${hash}`;
+// Only finalized transactions with a ledger confirmation get an explorer URL.
+function txExplorerUrl(hash, { confirmed = false, ledger = null } = {}) {
+  return buildExpertLink({ hash, confirmed, ledger });
 }
 
-function ExplorerLink({ label, hash }) {
-  const url = txExplorerUrl(hash);
-  if (!url) return null;
+/**
+ * Explorer link with finality gating. Until Horizon has confirmed the
+ * transaction (confirmed hash + ledger), render a pending skeleton instead of
+ * an optimistic link that could 404 after a retry replaces the hash.
+ */
+function ExplorerLink({ label, hash, confirmed = false, ledger = null }) {
+  const url = txExplorerUrl(hash, { confirmed, ledger });
+  if (!url) {
+    return (
+      <span
+        title={`${label} is awaiting on-chain finality`}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "6px",
+          fontSize: "10px",
+          color: "rgba(242,236,220,0.42)",
+          fontFamily: "'Courier New', monospace",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        <span style={{ color: "rgba(242,236,220,0.32)" }}>{label}</span>
+        <span
+          style={{
+            width: "6px",
+            height: "6px",
+            borderRadius: "50%",
+            background: "#B3A6FF",
+            flexShrink: 0,
+            animation: "mdblink 1.4s steps(1) infinite",
+          }}
+        />
+        <span>confirming on-chain…</span>
+      </span>
+    );
+  }
   return (
     <a
       href={url}
@@ -272,7 +318,7 @@ function ExplorerLink({ label, hash }) {
   );
 }
 
-function ArrivalThanksModal({ open, onClose, requestLabel, txHash }) {
+function ArrivalThanksModal({ open, onClose, requestLabel, txHash, txConfirmed = false, txLedger = null }) {
   if (!open) return null;
   return (
     <div
@@ -380,7 +426,12 @@ function ArrivalThanksModal({ open, onClose, requestLabel, txHash }) {
               justifyContent: "center",
             }}
           >
-            <ExplorerLink label="Arrival receipt" hash={txHash} />
+            <ExplorerLink
+              label="Arrival receipt"
+              hash={txHash}
+              confirmed={txConfirmed}
+              ledger={txLedger}
+            />
           </div>
         )}
         <button
@@ -1187,6 +1238,14 @@ export function zkReducer(state, action) {
 
     case "PATCH_PROOF":
       if (!state.proof) return state;
+      // Optional dispatch guard: late async callbacks (background reconcile,
+      // stale replay) must not patch a newer proof session.
+      if (
+        action.matchDispatchUuid &&
+        state.proof.dispatchUuid !== action.matchDispatchUuid
+      ) {
+        return state;
+      }
       return { ...state, proof: { ...state.proof, ...action.payload } };
 
     case "PUSH_LOG": {
@@ -1233,6 +1292,44 @@ export function sanitizeWalletAddress(raw) {
   // Stellar public key: 56-char base-32 string beginning with G
   if (!/^G[A-Z2-7]{55}$/.test(addr)) return "";
   return addr;
+}
+
+// ── Checkpoint submission reconciler ─────────────────────────────────────────
+// One process-wide reconciler shared by the live tab, the "online" handler and
+// any replay path. Lazily created so importing this module (e.g. in unit tests
+// of pure helpers) never touches browser storage.
+
+let checkpointReconcilerInstance = null;
+
+export function getCheckpointReconciler() {
+  if (!checkpointReconcilerInstance) {
+    checkpointReconcilerInstance = createCheckpointReconciler({
+      store: createOutboxStore(),
+    });
+  }
+  return checkpointReconcilerInstance;
+}
+
+export function __resetCheckpointReconcilerForTests() {
+  checkpointReconcilerInstance = null;
+}
+
+// What the pending-checkpoint retry UI should offer for the current proof.
+export function pendingCheckpointAction(proof) {
+  if (!proof?.dispatchUuid) return null;
+  if (proof.submissionStatus === CHECKPOINT_STATES.CONFIRMED) {
+    if (proof.recordStatus === CHECKPOINT_STATES.CONFIRMED) return null;
+    if (proof.recordStatus === CHECKPOINT_STATES.SUBMITTED_PENDING) {
+      return proof.recordRetryable ? "retry-record" : "reconcile";
+    }
+    if (!proof.recordStatus || proof.recordStatus === CHECKPOINT_STATES.READY) return "record";
+    return null;
+  }
+  if (proof.submissionStatus === CHECKPOINT_STATES.READY) return "retry-primary";
+  if (proof.submissionStatus === CHECKPOINT_STATES.SUBMITTED_PENDING) {
+    return proof.retryable ? "retry-primary" : "reconcile";
+  }
+  return null;
 }
 
 export default function Help() {
@@ -1307,11 +1404,135 @@ export default function Help() {
   const profileRef = useRef(null);
   const sidebarRef = useRef(null);
   const handleOfferBusy = useRef(false);
+  const handleSubmitBusy = useRef(false);
   const handleOfferMounted = useRef(true);
   const handleOfferSeq = useRef(0);
   // Re-entrant guard for promptWalletConnection: prevents two concurrent auth
   // modals from racing and broadcasting a stale address from the slower one.
   const walletConnectionInFlight = useRef(false);
+  const checkpointReconciler = getCheckpointReconciler();
+  const zkProofRef = useRef(null);
+  zkProofRef.current = zkProof;
+  const openRequestsRef = useRef(openRequests);
+  openRequestsRef.current = openRequests;
+  const activeWalletAddressRef = useRef("");
+  activeWalletAddressRef.current = activeWalletAddress;
+
+  // Background reconciliation writes into the proof panel only when the row
+  // belongs to the proof currently on screen.
+  useEffect(() => {
+    const unsubscribe = checkpointReconciler.subscribe((row) => {
+      if (
+        row?.status === CHECKPOINT_STATES.CONFIRMED &&
+        row.retryContext?.kind === "accept_request"
+      ) {
+        setLastOfferReceipt((previous) => previous?.dispatchUuid === row.dispatchUuid
+          ? previous
+          : {
+              requestId: row.retryContext.requestId,
+              label: privateRequestLabel(row.retryContext.requestId),
+              emergencyType: openRequestsRef.current.get(Number(row.retryContext.requestId))?.emergency_type || "Emergency",
+              txHash: row.confirmedHash || "",
+              txConfirmed: row.ledger != null,
+              txLedger: row.ledger ?? null,
+              idempotencyKey: row.idempotencyKey,
+              dispatchUuid: row.dispatchUuid,
+              proofId: row.nullifier,
+              at: row.confirmedAt || new Date().toISOString(),
+            },
+        );
+      }
+      const current = zkProofRef.current;
+      if (!current || !row || current.dispatchUuid !== row.dispatchUuid) return;
+      dispatchZk({
+        type: "PATCH_PROOF",
+        matchDispatchUuid: row.dispatchUuid,
+        payload: proofPatchFromRow(row),
+      });
+    });
+    return unsubscribe;
+  }, [checkpointReconciler]);
+
+  // On mount and whenever connectivity returns, reconcile pending outbox rows
+  // (e.g. after a reload that interrupted submitted-pending, or a wallet
+  // disconnect whose transaction landed on-chain while the tab was offline).
+  useEffect(() => {
+    let active = true;
+
+    let reconciling = false;
+    let recoveredDispatchUuid = null;
+    async function reconcilePending() {
+      if (reconciling) return;
+      reconciling = true;
+      try {
+        const storedRows = checkpointReconciler.store.list();
+        const recoverable = storedRows
+          .filter((row) =>
+            row.status === CHECKPOINT_STATES.READY ||
+            row.status === CHECKPOINT_STATES.SUBMITTED_PENDING ||
+            (row.status === CHECKPOINT_STATES.CONFIRMED && row.recordStatus !== CHECKPOINT_STATES.CONFIRMED),
+          )
+          .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
+        if (!zkProofRef.current && recoverable) {
+          recoveredDispatchUuid = recoverable.dispatchUuid;
+          dispatchZk({
+            type: "SET_PROOF",
+            payload: {
+              dispatchUuid: recoverable.dispatchUuid,
+              scope: recoverable.scope,
+              campaignId: recoverable.campaignId,
+              action: recoverable.action,
+              nullifier: recoverable.nullifier,
+              idempotencyKey: recoverable.idempotencyKey,
+              recordIdempotencyKey: recoverable.recordIdempotencyKey,
+              retryContext: recoverable.retryContext,
+              ...proofPatchFromRow(recoverable),
+            },
+          });
+          dispatchZk({
+            type: "SET_STATUS",
+            payload: recoverable.status === CHECKPOINT_STATES.SUBMITTED_PENDING
+              ? "submitted-pending"
+              : "proved",
+          });
+        }
+        const updated = await checkpointReconciler.reconcileAll({ timeoutMs: 1000, maxPolls: 1 });
+        if (!active) return;
+        for (const row of updated) {
+          const current = zkProofRef.current;
+          const ownsRow = current
+            ? current.dispatchUuid === row.dispatchUuid
+            : recoveredDispatchUuid === row.dispatchUuid;
+          if (ownsRow) {
+            dispatchZk({
+              type: "PATCH_PROOF",
+              matchDispatchUuid: row.dispatchUuid,
+              payload: proofPatchFromRow(row),
+            });
+            if (row.status === CHECKPOINT_STATES.SUBMITTED_PENDING) {
+              dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
+            } else if (row.status === CHECKPOINT_STATES.CONFIRMED && row.recordStatus === CHECKPOINT_STATES.CONFIRMED) {
+              dispatchZk({ type: "SET_STATUS", payload: "recorded" });
+            }
+          }
+        }
+      } catch {
+        // Reconciliation is best-effort in the background.
+      } finally {
+        reconciling = false;
+      }
+    }
+
+    reconcilePending();
+    const hasWindow = typeof window !== "undefined" && typeof window.addEventListener === "function";
+    if (hasWindow) window.addEventListener("online", reconcilePending);
+    const intervalId = setInterval(reconcilePending, 15_000);
+    return () => {
+      active = false;
+      clearInterval(intervalId);
+      if (hasWindow) window.removeEventListener("online", reconcilePending);
+    };
+  }, [checkpointReconciler]);
 
   useEffect(() => {
     if (!location?.[0] || !location?.[1]) return;
@@ -1753,26 +1974,52 @@ export default function Help() {
     campaignId,
     address,
     radiusMeters = 3000,
+    action = "",
+    retryContext = null,
   }) {
     const zone = buildLocationProofZone({ lat, lng, radiusMeters });
+    const dispatchUuid = newDispatchUuid();
     dispatchZk({ type: "SET_STATUS", payload: "proving" });
     dispatchZk({ type: "SET_ERROR", payload: "" });
     dispatchZk({ type: "PUSH_LOG", payload: "Preparing private witness" });
+    // Persist the dispatch as `proving` before the prover runs so a tab crash
+    // during recursive proving still leaves a recoverable outbox row.
+    await checkpointReconciler.begin({
+      dispatchUuid,
+      scope,
+      campaignId,
+      action,
+      address,
+      retryContext,
+    });
     const proof = await generateLocationProof({
       lat,
       lng,
       campaignId,
       recipientAddress: address,
       zone,
+      dispatchUuid,
       onLog: pushZkLog,
+    });
+    // Attach the deterministic idempotency key (UUID + nullifier) to the
+    // outbox row before any wallet interaction happens.
+    const row = await checkpointReconciler.proofReady(dispatchUuid, {
+      nullifier: proof.nullifier,
     });
     const checkpoint = {
       scope,
       campaignId,
+      action,
+      dispatchUuid,
       nullifier: proof.nullifier,
+      idempotencyKey: row?.idempotencyKey || proof.idempotencyKey || null,
+      recordIdempotencyKey:
+        row?.recordIdempotencyKey || proof.recordIdempotencyKey || null,
       proof,
       zone,
       createdAt: new Date().toISOString(),
+      submissionStatus: CHECKPOINT_STATES.READY,
+      retryContext,
     };
     dispatchZk({ type: "SET_PROOF", payload: checkpoint });
     dispatchZk({ type: "SET_STATUS", payload: "proved" });
@@ -1782,22 +2029,58 @@ export default function Help() {
 
   async function recordZkCheckpoint(address, action, txHash, checkpoint) {
     if (!checkpoint?.nullifier) return;
+    if (!checkpoint.dispatchUuid) {
+      pushZkLog("Checkpoint record skipped: missing dispatch identity");
+      return;
+    }
+    const dispatchUuid = checkpoint.dispatchUuid;
     try {
       dispatchZk({ type: "SET_STATUS", payload: "recording" });
       pushZkLog("Writing proof fingerprint to Stellar");
-      const record = await recordExpertVerification(
-        address,
-        action,
-        txHash || "",
-        checkpoint.nullifier,
-        StellarWalletsKit,
+      const outcome = await checkpointReconciler.submitRecord(
+        dispatchUuid,
+        async () => {
+          const record = await recordExpertVerification(
+            address,
+            action,
+            txHash || "",
+            checkpoint.nullifier,
+            StellarWalletsKit,
+            checkpoint.recordIdempotencyKey,
+          );
+          return { hash: record.hash, ledger: record.ledger ?? null };
+        },
       );
-      dispatchZk({
-        type: "PATCH_PROOF",
-        payload: { recordTxHash: record.hash || "" },
-      });
-      dispatchZk({ type: "SET_STATUS", payload: "recorded" });
-      pushZkLog("Stellar checkpoint recorded");
+      const row = outcome?.row || checkpointReconciler.getRow(dispatchUuid);
+      if (row) {
+        dispatchZk({
+          type: "PATCH_PROOF",
+          matchDispatchUuid: dispatchUuid,
+          payload: proofPatchFromRow(row),
+        });
+        if (row.recordStatus === CHECKPOINT_STATES.CONFIRMED) {
+          dispatchZk({ type: "SET_STATUS", payload: "recorded" });
+          pushZkLog("Stellar checkpoint recorded");
+          return;
+        }
+        if (row.recordStatus === CHECKPOINT_STATES.SUBMITTED_PENDING) {
+          // Wallet disconnect mid-record never maps to failure: the row stays
+          // submitted-pending and reconciles against Horizon.
+          dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
+          pushZkLog(
+            row.recordWalletDisconnected
+              ? "Wallet disconnected — checkpoint pending reconciliation"
+              : "Checkpoint pending on-chain confirmation",
+          );
+          return;
+        }
+        dispatchZk({ type: "SET_STATUS", payload: "proved" });
+        pushZkLog(
+          `Checkpoint record skipped: ${row.recordLastError || "wallet rejected"}`,
+        );
+        return;
+      }
+      dispatchZk({ type: "SET_STATUS", payload: "proved" });
     } catch (err) {
       dispatchZk({ type: "SET_STATUS", payload: "proved" });
       pushZkLog(
@@ -1806,7 +2089,110 @@ export default function Help() {
     }
   }
 
+  async function handleRetryPendingCheckpoint() {
+    const proof = zkProofRef.current;
+    if (!proof?.dispatchUuid) return;
+    const address = activeWalletAddressRef.current || (await promptWalletConnection());
+    if (!address) {
+      setSubmitError("Connect your Stellar wallet first.");
+      return;
+    }
+    const dispatchUuid = proof.dispatchUuid;
+    const reconciler = checkpointReconciler;
+    try {
+      const row = reconciler.getRow(dispatchUuid);
+      if (!row) return;
+      let outcome = null;
+      const retryContext = row.retryContext || proof.retryContext;
+      const submitPrimary = async () => {
+        if (retryContext?.kind === "accept_request") {
+          const res = await acceptRequest(
+            address,
+            retryContext.requestId,
+            retryContext.lat,
+            retryContext.lng,
+            retryContext.eta,
+            StellarWalletsKit,
+            row.idempotencyKey,
+          );
+          return { ...res, ledger: res.ledger ?? null };
+        }
+        if (retryContext?.kind === "create_request") {
+          const res = await createRequest(
+            address,
+            retryContext.lat,
+            retryContext.lng,
+            retryContext.emergencyType,
+            "",
+            "",
+            StellarWalletsKit,
+            row.idempotencyKey,
+          );
+          return { ...res, ledger: res.ledger ?? null };
+        }
+        throw new Error("Saved dispatch retry data is unavailable; reconcile the existing transaction instead.");
+      };
+
+      if (row.status === CHECKPOINT_STATES.READY) {
+        outcome = await reconciler.submitPrimary(dispatchUuid, submitPrimary);
+      } else if (row.status === CHECKPOINT_STATES.SUBMITTED_PENDING && canRetry(row, Date.now())) {
+        outcome = await reconciler.retry(dispatchUuid, { primary: submitPrimary });
+      } else if (row.status === CHECKPOINT_STATES.SUBMITTED_PENDING) {
+        outcome = { row: await reconciler.reconcile(dispatchUuid) };
+      } else if (row.status === CHECKPOINT_STATES.CONFIRMED && canRetryRecord(row, Date.now())) {
+        outcome = await reconciler.retry(dispatchUuid, {
+          record: async () => {
+            const res = await recordExpertVerification(
+              address,
+              proof.action || "private_responder_proof",
+              proof.txHash || "",
+              proof.nullifier,
+              StellarWalletsKit,
+              proof.recordIdempotencyKey,
+            );
+            return { hash: res.hash, ledger: res.ledger ?? null };
+          },
+        });
+      } else {
+        outcome = { row: await reconciler.reconcile(dispatchUuid) };
+      }
+
+      const updatedRow = outcome?.row;
+      if (updatedRow) {
+        const recoveredRequestId = outcome?.result?.requestId;
+        if (recoveredRequestId != null) {
+          setRequestId(recoveredRequestId);
+          setRequestStatus("Pending");
+          saveMyRequestId(recoveredRequestId);
+        }
+        dispatchZk({
+          type: "PATCH_PROOF",
+          matchDispatchUuid: dispatchUuid,
+          payload: proofPatchFromRow(updatedRow),
+        });
+        if (updatedRow.recordStatus === CHECKPOINT_STATES.CONFIRMED) {
+          dispatchZk({ type: "SET_STATUS", payload: "recorded" });
+        } else if (
+          updatedRow.status === CHECKPOINT_STATES.SUBMITTED_PENDING ||
+          updatedRow.recordStatus === CHECKPOINT_STATES.SUBMITTED_PENDING
+        ) {
+          dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
+        } else if (updatedRow.status === CHECKPOINT_STATES.FAILED_TERMINAL) {
+          dispatchZk({ type: "SET_STATUS", payload: "error" });
+        }
+        if (outcome?.error) {
+          pushZkLog(`Retry failed: ${outcome.error.message || outcome.error}`);
+        } else {
+          pushZkLog("Pending checkpoint reconciled");
+        }
+      }
+    } catch (err) {
+      pushZkLog(`Retry failed: ${err.message || err}`);
+    }
+  }
+
   async function handleSubmit() {
+    if (handleSubmitBusy.current) return;
     if (!validLocation()) {
       setSubmitError("Set your location first.");
       return;
@@ -1815,8 +2201,16 @@ export default function Help() {
       setSubmitError("Select what happened.");
       return;
     }
-    const address = activeWalletAddress || (await promptWalletConnection());
+    handleSubmitBusy.current = true;
+    let address;
+    try {
+      address = activeWalletAddress || (await promptWalletConnection());
+    } catch (err) {
+      handleSubmitBusy.current = false;
+      throw err;
+    }
     if (!address) {
+      handleSubmitBusy.current = false;
       setSubmitError("Connect your Stellar wallet first.");
       return;
     }
@@ -1837,6 +2231,7 @@ export default function Help() {
       } catch (e) {
         throw new Error("campaignId network timeout");
       }
+      const publicLocation = anonymizeLocation(location);
       const checkpoint = await buildPrivacyProof({
         scope: "Private request",
         lat: location[0],
@@ -1844,39 +2239,108 @@ export default function Help() {
         campaignId,
         address,
         radiusMeters: 3000,
+        action: "private_request_proof",
+        retryContext: {
+          kind: "create_request",
+          lat: publicLocation[0],
+          lng: publicLocation[1],
+          emergencyType,
+        },
       });
-      const publicLocation = anonymizeLocation(location);
-      const { requestId: id, hash } = await createRequest(
-        address,
-        publicLocation[0],
-        publicLocation[1],
-        emergencyType,
-        "",
-        "",
-        StellarWalletsKit,
+      let capturedRequest = null;
+      let capturedError = null;
+      const outcome = await checkpointReconciler.submitPrimary(
+        checkpoint.dispatchUuid,
+        async () => {
+          try {
+            const res = await createRequest(
+              address,
+              publicLocation[0],
+              publicLocation[1],
+              emergencyType,
+              "",
+              "",
+              StellarWalletsKit,
+              checkpoint.idempotencyKey,
+            );
+            capturedRequest = res;
+            return { hash: res.hash, ledger: res.ledger ?? null };
+          } catch (err) {
+            capturedError = err;
+            throw err;
+          }
+        },
       );
-      setRequestId(id);
-      setRequestStatus("Pending");
-      saveMyRequestId(id);
-      dispatchZk({
-        type: "PATCH_PROOF",
-        payload: { requestId: id, txHash: hash },
-      });
-      await recordZkCheckpoint(
-        address,
-        "private_request_proof",
-        hash,
-        checkpoint,
-      );
+      const row = outcome?.row;
+      if (row) {
+        dispatchZk({
+          type: "PATCH_PROOF",
+          matchDispatchUuid: checkpoint.dispatchUuid,
+          payload: proofPatchFromRow(row),
+        });
+      }
+      if (row?.status === CHECKPOINT_STATES.CONFIRMED) {
+        const id = capturedRequest?.requestId ?? outcome?.result?.requestId;
+        if (id != null) {
+          setRequestId(id);
+          setRequestStatus("Pending");
+          saveMyRequestId(id);
+          dispatchZk({
+            type: "PATCH_PROOF",
+            matchDispatchUuid: checkpoint.dispatchUuid,
+            payload: { requestId: id },
+          });
+        }
+        pushZkLog("Request confirmed on-chain");
+        await recordZkCheckpoint(
+          address,
+          "private_request_proof",
+          row.confirmedHash || capturedRequest?.hash || "",
+          checkpoint,
+        );
+      } else if (row?.status === CHECKPOINT_STATES.SUBMITTED_PENDING) {
+        // Disconnect or ambiguous timeout: never surface as failure. The row
+        // stays submitted-pending and reconciles within the bounded window.
+        const id = capturedRequest?.requestId;
+        if (id != null) {
+          setRequestId(id);
+          setRequestStatus("Pending");
+          saveMyRequestId(id);
+          dispatchZk({
+            type: "PATCH_PROOF",
+            matchDispatchUuid: checkpoint.dispatchUuid,
+            payload: { requestId: id },
+          });
+        }
+        dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
+        pushZkLog(
+          row.walletDisconnected
+            ? "Wallet disconnected — request pending reconciliation"
+            : "Request pending on-chain confirmation",
+        );
+      } else if (row?.status === CHECKPOINT_STATES.FAILED_TERMINAL) {
+        throw capturedError || new Error(row.lastError || "Transaction failed");
+      } else if (row?.status === CHECKPOINT_STATES.READY) {
+        throw capturedError || new Error(row.lastError || "Wallet rejected the transaction");
+      } else {
+        dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
+        pushZkLog("Request submission already in flight");
+      }
     } catch (err) {
-      dispatchZk({ type: "SET_STATUS", payload: "error" });
-      dispatchZk({
-        type: "SET_ERROR",
-        payload: err.message || "ZK proof failed",
-      });
-      setSubmitError("Could not send. " + (err.message || ""));
+      if (isWalletDisconnectError(err)) {
+        dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
+        pushZkLog("Wallet disconnected — request pending reconciliation");
+      } else {
+        dispatchZk({ type: "SET_STATUS", payload: "error" });
+        dispatchZk({
+          type: "SET_ERROR",
+          payload: err.message || "ZK proof failed",
+        });
+        setSubmitError("Could not send. " + (err.message || ""));
+      }
     }
     setSubmitting(false);
+    handleSubmitBusy.current = false;
   }
 
   // [Redesign] Overhaul handleCancel to fix insecure local storage access
@@ -1904,7 +2368,9 @@ export default function Help() {
 
   async function handleOffer(req) {
     if (handleOfferBusy.current) return;
+    handleOfferBusy.current = true;
     if (!validLocation()) {
+      handleOfferBusy.current = false;
       alert(
         "Enable your location first so the requester can see you on the map.",
       );
@@ -1912,15 +2378,34 @@ export default function Help() {
     }
     const reqId = Number(req.id);
     if (!Number.isFinite(reqId)) {
+      handleOfferBusy.current = false;
       alert("Invalid request");
       return;
     }
-    const fresh = await refreshPendingRequest(reqId);
-    if (!fresh) return;
-    const address = activeWalletAddress || (await promptWalletConnection());
-    if (!address) return;
+    let fresh;
+    try {
+      fresh = await refreshPendingRequest(reqId);
+    } catch (err) {
+      handleOfferBusy.current = false;
+      alert(err.message || "Could not refresh this request.");
+      return;
+    }
+    if (!fresh) {
+      handleOfferBusy.current = false;
+      return;
+    }
+    let address;
+    try {
+      address = activeWalletAddress || (await promptWalletConnection());
+    } catch (err) {
+      handleOfferBusy.current = false;
+      throw err;
+    }
+    if (!address) {
+      handleOfferBusy.current = false;
+      return;
+    }
 
-    handleOfferBusy.current = true;
     const seq = ++handleOfferSeq.current;
     const curLocation = [...location];
     setOfferSubmitting(true);
@@ -1928,6 +2413,8 @@ export default function Help() {
     try {
       await ensureAccountFunded(address);
       if (seq !== handleOfferSeq.current || !handleOfferMounted.current) return;
+      const eta = Math.round(Math.random() * 480 + 180);
+      const publicLocation = [...anonymizeLocation(curLocation)];
       const checkpoint = await buildPrivacyProof({
         scope: "Private responder",
         lat: curLocation[0],
@@ -1935,6 +2422,14 @@ export default function Help() {
         campaignId: proofCampaignId(`offer:${reqId}`),
         address,
         radiusMeters: 3000,
+        action: "private_responder_proof",
+        retryContext: {
+          kind: "accept_request",
+          requestId: reqId,
+          eta,
+          lat: publicLocation[0],
+          lng: publicLocation[1],
+        },
       });
       if (seq !== handleOfferSeq.current || !handleOfferMounted.current) return;
       const latest = await refreshPendingRequest(reqId);
@@ -1943,44 +2438,118 @@ export default function Help() {
         dispatchZk({ type: "SET_STATUS", payload: "proved" });
         return;
       }
-      const eta = Math.round(Math.random() * 480 + 180);
-      const publicLocation = [...anonymizeLocation(curLocation)];
-      const result = await acceptRequest(
-        address,
-        reqId,
-        publicLocation[0],
-        publicLocation[1],
-        eta,
-        StellarWalletsKit,
-      );
-      if (!handleOfferMounted.current) return;
-      setSelectedRequest(null);
-      setLastOfferReceipt({
+      checkpoint.retryContext = {
+        kind: "accept_request",
         requestId: reqId,
-        label: privateRequestLabel(reqId),
-        emergencyType: latest.emergency_type,
-        txHash: result.hash || "",
-        proofId: checkpoint.nullifier,
-        at: new Date().toISOString(),
-      });
+        eta,
+        lat: publicLocation[0],
+        lng: publicLocation[1],
+      };
       dispatchZk({
         type: "PATCH_PROOF",
-        payload: { requestId: reqId, txHash: result.hash || "" },
+        matchDispatchUuid: checkpoint.dispatchUuid,
+        payload: { retryContext: checkpoint.retryContext },
       });
-      await recordZkCheckpoint(
-        address,
-        "private_responder_proof",
-        result.hash || "",
-        checkpoint,
+      let capturedAccept = null;
+      let capturedError = null;
+      const outcome = await checkpointReconciler.submitPrimary(
+        checkpoint.dispatchUuid,
+        async () => {
+          try {
+            const res = await acceptRequest(
+              address,
+              reqId,
+              publicLocation[0],
+              publicLocation[1],
+              eta,
+              StellarWalletsKit,
+              checkpoint.idempotencyKey,
+            );
+            capturedAccept = res;
+            return { hash: res.hash, ledger: res.ledger ?? null };
+          } catch (err) {
+            capturedError = err;
+            throw err;
+          }
+        },
       );
       if (!handleOfferMounted.current) return;
-      setOpenRequests((prev) => {
-        const next = new Map(prev);
-        next.delete(reqId);
-        return next;
-      });
-      if (latest.lat != null && latest.lng != null) {
-        setRequesterLocation([latest.lat, latest.lng]);
+      const row = outcome?.row;
+      if (row) {
+        dispatchZk({
+          type: "PATCH_PROOF",
+          matchDispatchUuid: checkpoint.dispatchUuid,
+          payload: proofPatchFromRow(row),
+        });
+      }
+      if (row?.status === CHECKPOINT_STATES.CONFIRMED) {
+        const confirmedHash = row.confirmedHash || capturedAccept?.hash || "";
+        setSelectedRequest(null);
+        setLastOfferReceipt({
+          requestId: reqId,
+          label: privateRequestLabel(reqId),
+          emergencyType: latest.emergency_type,
+          txHash: confirmedHash,
+          txConfirmed: row.ledger != null,
+          txLedger: row.ledger ?? null,
+          idempotencyKey: row.idempotencyKey,
+          dispatchUuid: checkpoint.dispatchUuid,
+          proofId: checkpoint.nullifier,
+          at: new Date().toISOString(),
+        });
+        dispatchZk({
+          type: "PATCH_PROOF",
+          matchDispatchUuid: checkpoint.dispatchUuid,
+          payload: {
+            requestId: reqId,
+            txConfirmed: row.ledger != null,
+            txLedger: row.ledger ?? null,
+          },
+        });
+        await recordZkCheckpoint(
+          address,
+          "private_responder_proof",
+          confirmedHash,
+          checkpoint,
+        );
+        if (!handleOfferMounted.current) return;
+        setOpenRequests((prev) => {
+          const next = new Map(prev);
+          next.delete(reqId);
+          return next;
+        });
+        if (latest.lat != null && latest.lng != null) {
+          setRequesterLocation([latest.lat, latest.lng]);
+        }
+      } else if (row?.status === CHECKPOINT_STATES.SUBMITTED_PENDING) {
+        // Wallet disconnected or outcome unknown: offer stays pending and is
+        // reconciled against Horizon; never marked failed here.
+        setLastOfferReceipt({
+          requestId: reqId,
+          label: privateRequestLabel(reqId),
+          emergencyType: latest.emergency_type,
+          txHash: "",
+          txConfirmed: false,
+          txLedger: null,
+          idempotencyKey: row.idempotencyKey,
+          dispatchUuid: checkpoint.dispatchUuid,
+          proofId: checkpoint.nullifier,
+          pending: true,
+          at: new Date().toISOString(),
+        });
+        dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
+        pushZkLog(
+          row.walletDisconnected
+            ? "Wallet disconnected — offer pending reconciliation"
+            : "Offer pending on-chain confirmation",
+        );
+      } else if (row?.status === CHECKPOINT_STATES.FAILED_TERMINAL) {
+        throw capturedError || new Error(row.lastError || "Transaction failed");
+      } else if (row?.status === CHECKPOINT_STATES.READY) {
+        throw capturedError || new Error(row.lastError || "Wallet rejected the transaction");
+      } else {
+        dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
+        pushZkLog("Offer submission already in flight");
       }
     } catch (err) {
       if (!handleOfferMounted.current) return;
@@ -1990,6 +2559,11 @@ export default function Help() {
         dispatchZk({ type: "SET_ERROR", payload: "" });
         pushZkLog("Request is no longer pending");
         alert(err.message);
+        return;
+      }
+      if (isWalletDisconnectError(err)) {
+        dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
+        pushZkLog("Wallet disconnected — offer pending reconciliation");
         return;
       }
       dispatchZk({ type: "SET_STATUS", payload: "error" });
@@ -2016,7 +2590,12 @@ export default function Help() {
       setResponderArrived(true);
       setLastOfferReceipt((prev) =>
         prev
-          ? { ...prev, arrivalTxHash: result?.hash || prev.arrivalTxHash || "" }
+          ? {
+              ...prev,
+              arrivalTxHash: result?.hash || prev.arrivalTxHash || "",
+              arrivalTxConfirmed: result?.ledger != null,
+              arrivalTxLedger: result?.ledger ?? null,
+            }
           : prev,
       );
       setArrivalThanksOpen(true);
@@ -2388,7 +2967,9 @@ export default function Help() {
                         ? "rgba(242,236,220,0.28)"
                         : "#B3A6FF",
                   animation:
-                    zkStatus === "proving" || zkStatus === "recording"
+                    zkStatus === "proving" ||
+                    zkStatus === "recording" ||
+                    zkStatus === "submitted-pending"
                       ? "mdblink 1.2s steps(1) infinite"
                       : "none",
                 }}
@@ -2496,7 +3077,10 @@ export default function Help() {
                 </div>
               </div>
             )}
-            {(zkProof?.txHash || zkProof?.recordTxHash) && (
+            {(zkProof?.txHash ||
+              zkProof?.recordTxHash ||
+              zkProof?.submissionStatus === CHECKPOINT_STATES.SUBMITTED_PENDING ||
+              zkProof?.recordStatus === CHECKPOINT_STATES.SUBMITTED_PENDING) && (
               <div
                 style={{
                   display: "flex",
@@ -2505,16 +3089,55 @@ export default function Help() {
                   marginBottom: "6px",
                 }}
               >
-                {zkProof?.txHash && (
-                  <ExplorerLink label="On-chain action" hash={zkProof.txHash} />
-                )}
-                {zkProof?.recordTxHash && (
+                {zkProof?.txHash ? (
+                  <ExplorerLink
+                    label="On-chain action"
+                    hash={zkProof.txHash}
+                    confirmed={zkProof.txConfirmed === true}
+                    ledger={zkProof.txLedger ?? null}
+                  />
+                ) : zkProof?.submissionStatus === CHECKPOINT_STATES.SUBMITTED_PENDING ? (
+                  <ExplorerLink
+                    label="On-chain action"
+                    hash=""
+                    confirmed={false}
+                  />
+                ) : null}
+                {zkProof?.recordTxHash ? (
                   <ExplorerLink
                     label="Proof record"
                     hash={zkProof.recordTxHash}
+                    confirmed={zkProof.recordTxConfirmed === true}
+                    ledger={zkProof.recordTxLedger ?? null}
                   />
-                )}
+                ) : zkProof?.recordStatus === CHECKPOINT_STATES.SUBMITTED_PENDING ? (
+                  <ExplorerLink label="Proof record" hash="" confirmed={false} />
+                ) : null}
               </div>
+            )}
+            {pendingCheckpointAction(zkProof) && (
+              <button
+                type="button"
+                onClick={handleRetryPendingCheckpoint}
+                style={{
+                  marginBottom: "6px",
+                  padding: "5px 9px",
+                  borderRadius: "7px",
+                  border: "1px solid rgba(179,166,255,0.36)",
+                  background: "rgba(115,87,255,0.16)",
+                  color: "#B3A6FF",
+                  fontSize: "9.5px",
+                  fontWeight: 800,
+                  letterSpacing: "0.4px",
+                  cursor: "pointer",
+                }}
+              >
+                {pendingCheckpointAction(zkProof) === "record"
+                  ? "Record confirmed checkpoint"
+                  : pendingCheckpointAction(zkProof) === "reconcile"
+                    ? "Check checkpoint status"
+                    : "Retry checkpoint (same nullifier)"}
+              </button>
             )}
             {zkError && (
               <div
@@ -3187,6 +3810,18 @@ export default function Help() {
                       <ExplorerLink
                         label="On-chain action"
                         hash={lastOfferReceipt.txHash}
+                        confirmed={lastOfferReceipt.txConfirmed === true}
+                        ledger={lastOfferReceipt.txLedger ?? null}
+                      />
+                    </div>
+                  )}
+                  {!lastOfferReceipt.txHash && lastOfferReceipt.pending && (
+                    <div style={{ marginBottom: "9px" }}>
+                      <ExplorerLink
+                        label="On-chain action"
+                        hash=""
+                        confirmed={false}
+                        ledger={null}
                       />
                     </div>
                   )}
@@ -4438,6 +5073,8 @@ export default function Help() {
         onClose={() => setArrivalThanksOpen(false)}
         requestLabel={lastOfferReceipt?.label}
         txHash={lastOfferReceipt?.arrivalTxHash}
+        txConfirmed={lastOfferReceipt?.arrivalTxConfirmed === true}
+        txLedger={lastOfferReceipt?.arrivalTxLedger ?? null}
       />
 
       {showCancelConfirm !== null && (

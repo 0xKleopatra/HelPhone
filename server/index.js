@@ -5,10 +5,23 @@ import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 
 import { normalizeBase64 } from './base64Utils.js'
+import { cspMiddleware } from './middleware/csp.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const app = express()
 const PORT = process.env.PORT || 3001
+
+// Security headers: connect-src covers Horizon + Soroban RPC from main thread
+// and inherited worker contexts; never emits 'unsafe-none'.
+app.use(cspMiddleware({
+  proverUrl: process.env.VITE_ZK_PROVER_URL,
+  horizonUrls: process.env.VITE_HORIZON_URLS
+    ? process.env.VITE_HORIZON_URLS.split(',')
+    : [],
+  rpcUrls: process.env.VITE_SOROBAN_RPC_URLS
+    ? process.env.VITE_SOROBAN_RPC_URLS.split(',')
+    : [],
+}))
 
 // Solves Issue 1: Restrict CORS policy on ZK Prover Server
 app.use(cors({

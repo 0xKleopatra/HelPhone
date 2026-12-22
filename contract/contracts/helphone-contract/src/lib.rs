@@ -14,6 +14,9 @@ const MAX_RANKING: u32 = 100;
 #[contracttype]
 pub enum DataKey {
     Request(u64),
+    RequestSubmission(String),
+    AcceptSubmission(String),
+    ExpertVerificationKey(Address, String),
     Responder(u64, u32),
     RequestCount,
     ResponderCount(u64),
@@ -83,6 +86,7 @@ pub enum HelPhoneError {
     NotAuthorized = 2,
     WrongStatus = 3,
     AlreadyArrived = 4,
+    IdempotencyConflict = 5,
 }
 
 // ── Event symbols ──────────────────────────────────────────────
@@ -119,7 +123,11 @@ impl HelPhone {
         let now = env.ledger().timestamp();
         let request = Request {
             requester: requester.clone(),
-            lat, lng, emergency_type, nickname, contact,
+            lat,
+            lng,
+            emergency_type: emergency_type.clone(),
+            nickname: nickname.clone(),
+            contact: contact.clone(),
             status: Status::Pending,
             created_at: now,
             resolved_at: None,
@@ -131,6 +139,61 @@ impl HelPhone {
             EVT_REQ_CREATED, id, requester, lat, lng, now,
         ), ());
 
+        id
+    }
+
+    /// Idempotent variant used by checkpoint-backed dispatches. A retry with
+    /// the same dispatch key returns the original request ID instead of
+    /// creating a second emergency request.
+    pub fn create_request_idempotent(
+        env: Env,
+        requester: Address,
+        lat: i32,
+        lng: i32,
+        emergency_type: String,
+        nickname: String,
+        contact: String,
+        idempotency_key: String,
+    ) -> u64 {
+        requester.require_auth();
+
+        if let Some((stored_requester, request_id, stored_lat, stored_lng, stored_type, stored_nickname, stored_contact)) = env.storage().persistent()
+            .get::<DataKey, (Address, u64, i32, i32, String, String, String)>(&DataKey::RequestSubmission(idempotency_key.clone()))
+        {
+            let key = DataKey::RequestSubmission(idempotency_key);
+            let max_ttl = env.storage().max_ttl();
+            env.storage().persistent().extend_ttl(&key, max_ttl / 2, max_ttl);
+            if stored_requester != requester || stored_lat != lat || stored_lng != lng ||
+                stored_type != emergency_type || stored_nickname != nickname || stored_contact != contact {
+                panic_with_error!(&env, HelPhoneError::IdempotencyConflict);
+            }
+            return request_id;
+        }
+
+        let id = Self::count_get_u64(&env, DataKey::RequestCount) + 1;
+        Self::count_set(&env, DataKey::RequestCount, id);
+        let now = env.ledger().timestamp();
+        let request = Request {
+            requester: requester.clone(),
+            lat,
+            lng,
+            emergency_type: emergency_type.clone(),
+            nickname: nickname.clone(),
+            contact: contact.clone(),
+            status: Status::Pending,
+            created_at: now,
+            resolved_at: None,
+        };
+        Self::write_request(&env, id, &request);
+        Self::active_push(&env, id);
+        let submission_key = DataKey::RequestSubmission(idempotency_key);
+        env.storage().persistent().set(
+            &submission_key,
+            &(requester.clone(), id, lat, lng, emergency_type, nickname, contact),
+        );
+        let max_ttl = env.storage().max_ttl();
+        env.storage().persistent().extend_ttl(&submission_key, max_ttl / 2, max_ttl);
+        env.events().publish((EVT_REQ_CREATED, id, requester, lat, lng, now), ());
         id
     }
 
@@ -168,6 +231,62 @@ impl HelPhone {
             EVT_REQ_ACCEPTED, request_id, responder, eta_seconds,
         ), ());
 
+        index
+    }
+
+    /// Idempotent variant of accept_request. Same key + same responder/request
+    /// returns the first responder index; key reuse for another operation is
+    /// rejected rather than silently suppressing a distinct dispatch.
+    pub fn accept_request_idempotent(
+        env: Env,
+        responder: Address,
+        request_id: u64,
+        lat: i32,
+        lng: i32,
+        eta_seconds: u32,
+        idempotency_key: String,
+    ) -> u32 {
+        responder.require_auth();
+
+        if let Some((stored_responder, stored_request_id, index, stored_lat, stored_lng, stored_eta)) = env.storage().persistent()
+            .get::<DataKey, (Address, u64, u32, i32, i32, u32)>(&DataKey::AcceptSubmission(idempotency_key.clone()))
+        {
+            let key = DataKey::AcceptSubmission(idempotency_key);
+            let max_ttl = env.storage().max_ttl();
+            env.storage().persistent().extend_ttl(&key, max_ttl / 2, max_ttl);
+            if stored_responder != responder || stored_request_id != request_id ||
+                stored_lat != lat || stored_lng != lng || stored_eta != eta_seconds {
+                panic_with_error!(&env, HelPhoneError::IdempotencyConflict);
+            }
+            return index;
+        }
+
+        let mut request = Self::require_request(&env, request_id);
+        if request.status != Status::Pending {
+            panic_with_error!(&env, HelPhoneError::WrongStatus);
+        }
+        request.status = Status::Enroute;
+        Self::write_request(&env, request_id, &request);
+        let index = Self::count_get_u32(&env, DataKey::ResponderCount(request_id));
+        Self::count_set(&env, DataKey::ResponderCount(request_id), index + 1);
+        let now = env.ledger().timestamp();
+        let resp = Responder {
+            responder: responder.clone(),
+            lat,
+            lng,
+            eta_seconds,
+            arrived: false,
+            responded_at: now,
+        };
+        Self::write_responder(&env, request_id, index, &resp);
+        let submission_key = DataKey::AcceptSubmission(idempotency_key);
+        env.storage().persistent().set(
+            &submission_key,
+            &(responder.clone(), request_id, index, lat, lng, eta_seconds),
+        );
+        let max_ttl = env.storage().max_ttl();
+        env.storage().persistent().extend_ttl(&submission_key, max_ttl / 2, max_ttl);
+        env.events().publish((EVT_REQ_ACCEPTED, request_id, responder, eta_seconds), ());
         index
     }
 
@@ -304,6 +423,51 @@ impl HelPhone {
             now,
         ), ());
 
+        records.len() as u64
+    }
+
+    /// Record a proof audit entry once per deterministic dispatch key. The
+    /// proof fingerprint remains the circuit nullifier; the idempotency key
+    /// is independently scoped to this wallet and dispatch UUID.
+    pub fn record_expert_verification_once(
+        env: Env,
+        wallet: Address,
+        action: String,
+        tx_hash: String,
+        proof_fingerprint: String,
+        idempotency_key: String,
+    ) -> u64 {
+        wallet.require_auth();
+        let dedupe_key = DataKey::ExpertVerificationKey(wallet.clone(), idempotency_key.clone());
+        let key = DataKey::ExpertVerifications(wallet.clone());
+        let mut records: Vec<ExpertVerification> = env.storage().persistent()
+            .get(&key).unwrap_or(Vec::new(&env));
+        if let Some(existing_index) = env.storage().persistent().get::<DataKey, u32>(&dedupe_key) {
+            let max_ttl = env.storage().max_ttl();
+            env.storage().persistent().extend_ttl(&dedupe_key, max_ttl / 2, max_ttl);
+            // Protect against a key accidentally reused for a different proof.
+            if let Some(existing) = records.get(existing_index) {
+                if existing.proof_fingerprint != proof_fingerprint || existing.action != action {
+                    panic_with_error!(&env, HelPhoneError::IdempotencyConflict);
+                }
+                return records.len() as u64;
+            }
+        }
+
+        let now = env.ledger().timestamp();
+        let record = ExpertVerification {
+            wallet: wallet.clone(), action, tx_hash, proof_fingerprint, verified_at: now,
+        };
+        let index = records.len();
+        records.push_back(record.clone());
+        env.storage().persistent().set(&key, &records);
+        env.storage().persistent().set(&dedupe_key, &index);
+        let max_ttl = env.storage().max_ttl();
+        env.storage().persistent().extend_ttl(&dedupe_key, max_ttl / 2, max_ttl);
+        env.events().publish((
+            EVT_EXPERT, wallet, record.action.clone(), record.tx_hash.clone(),
+            record.proof_fingerprint.clone(), now,
+        ), ());
         records.len() as u64
     }
 

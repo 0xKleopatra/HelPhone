@@ -67,3 +67,30 @@ creating arbitrary self-selected location boxes for a funded campaign.
 
 The frontend proof generator returns `publicInputsPrefix` alongside
 `proof`, `publicInputsBytes`, and `nullifier`.
+
+## Checkpoint submission idempotency
+
+The frontend calls these additional HelPhone contract entry points when a
+proof-derived idempotency key is available:
+
+- `create_request_idempotent(..., idempotency_key)`
+- `accept_request_idempotent(..., idempotency_key)`
+- `record_expert_verification_once(..., idempotency_key)`
+
+They store key-to-result mappings and make replay return the original request
+ID, responder index, or verification count. The keys are derived from the
+dispatch UUID and canonical nullifier; the record operation uses a separate
+domain separator. These entry points require a deployed contract update. Build
+and deploy/upgrade the Soroban contract first, then configure
+`VITE_HELPHONE_CONTRACT_ID`; the currently deployed contract ABI does not
+contain them.
+
+Submission rows persist as schema v2 in localStorage. `submitting` legacy rows
+migrate to `submitted-pending`; wallet disconnects remain ambiguous and are
+reconciled against Horizon for up to ten minutes. Do not retry until the row is
+eligible; retries preserve the original nullifier and key. Stellar Expert links
+must use only the Horizon-confirmed transaction hash and ledger.
+
+Run `npm test` for lifecycle/concurrency coverage. The `spike:zk` script is an
+in-memory race simulation and is not a testnet submit or recursive proving
+benchmark; see [Spike 605](spikes/605-zk-circuit-complexity-benchmark.md).

@@ -369,6 +369,17 @@ const CONTRACT_ERROR_MESSAGES = {
   record_expert_verification: {
     2: 'This wallet is not authorized to record the checkpoint.',
   },
+  create_request_idempotent: {
+    5: 'This dispatch idempotency key was already used by another wallet.',
+  },
+  accept_request_idempotent: {
+    3: 'This request is no longer pending. Someone else may already be on the way.',
+    5: 'This dispatch idempotency key was already used by another responder or request.',
+  },
+  record_expert_verification_once: {
+    2: 'This wallet is not authorized to record the checkpoint.',
+    5: 'This checkpoint idempotency key was reused for a different proof.',
+  },
 }
 
 function parseContractErrorCode(message) {
@@ -410,7 +421,12 @@ async function sendWrite(rawTx, wallet, operation = '') {
   for (let i = 0; i < 30; i++) {
     const txResult = await server.getTransaction(hash)
     if (txResult.status === 'SUCCESS') {
-      return { hash, ...txResult }
+      return {
+        ...txResult,
+        hash,
+        ledger: txResult.ledger ?? null,
+        finalized: true,
+      }
     }
     if (txResult.status === 'FAILED') {
       throw new Error('Transaction failed')
@@ -429,7 +445,7 @@ function guardNaN(val, label) {
   return num
 }
 
-export async function createRequest(requester, lat, lng, emergencyType, nickname, contact, wallet) {
+export async function createRequest(requester, lat, lng, emergencyType, nickname, contact, wallet, idempotencyKey = '') {
   const signerAddress = await resolveWalletAddress(wallet, requester)
   if (!signerAddress) throw new Error('Wallet address is not available yet')
   await ensureAccountFunded(signerAddress)
@@ -437,7 +453,7 @@ export async function createRequest(requester, lat, lng, emergencyType, nickname
   const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: NETWORK })
     .addOperation(Operation.invokeContractFunction({
       contract: CONTRACT_ID,
-      function: 'create_request',
+      function: idempotencyKey ? 'create_request_idempotent' : 'create_request',
       args: [
         scv(requester, { type: 'address' }),
         scv(encodeCoord(lat, 'lat'), { type: 'i32' }),
@@ -445,17 +461,23 @@ export async function createRequest(requester, lat, lng, emergencyType, nickname
         scv(emergencyType, { type: 'string' }),
         scv(nickname, { type: 'string' }),
         scv(contact, { type: 'string' }),
+        ...(idempotencyKey ? [scv(idempotencyKey, { type: 'string' })] : []),
       ],
     }))
     .setTimeout(30)
     .build()
 
-  const result = await sendWrite(tx, wallet, 'create_request')
+  const result = await sendWrite(tx, wallet, idempotencyKey ? 'create_request_idempotent' : 'create_request')
   const retval = scValToNative(result.returnValue)
-  return { requestId: safeToNumber(retval), hash: result.hash }
+  return {
+    requestId: safeToNumber(retval),
+    hash: result.hash,
+    ledger: result.ledger ?? null,
+    finalized: result.finalized === true,
+  }
 }
 
-export async function acceptRequest(responder, requestId, lat, lng, etaSeconds, wallet) {
+export async function acceptRequest(responder, requestId, lat, lng, etaSeconds, wallet, idempotencyKey = '') {
   const signerAddress = await resolveWalletAddress(wallet, responder)
   if (!signerAddress) throw new Error('Wallet address is not available yet')
   await ensureAccountFunded(signerAddress)
@@ -463,21 +485,27 @@ export async function acceptRequest(responder, requestId, lat, lng, etaSeconds, 
   const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: NETWORK })
     .addOperation(Operation.invokeContractFunction({
       contract: CONTRACT_ID,
-      function: 'accept_request',
+      function: idempotencyKey ? 'accept_request_idempotent' : 'accept_request',
       args: [
         scv(responder, { type: 'address' }),
         scv(guardNaN(Number(requestId), 'requestId'), { type: 'u64' }),
         scv(encodeCoord(lat, 'lat'), { type: 'i32' }),
         scv(encodeCoord(lng, 'lng'), { type: 'i32' }),
         scv(guardNaN(Number(etaSeconds), 'etaSeconds'), { type: 'u32' }),
+        ...(idempotencyKey ? [scv(idempotencyKey, { type: 'string' })] : []),
       ],
     }))
     .setTimeout(30)
     .build()
 
-  const result = await sendWrite(tx, wallet, 'accept_request')
+  const result = await sendWrite(tx, wallet, idempotencyKey ? 'accept_request_idempotent' : 'accept_request')
   const retval = scValToNative(result.returnValue)
-  return { index: safeToNumber(retval), hash: result.hash }
+  return {
+    index: safeToNumber(retval),
+    hash: result.hash,
+    ledger: result.ledger ?? null,
+    finalized: result.finalized === true,
+  }
 }
 
 export async function markArrived(responder, requestId, wallet) {
@@ -586,7 +614,7 @@ export async function cancelRequest(requester, requestId, wallet) {
   await sendWrite(tx, wallet, 'cancel_request')
 }
 
-export async function recordExpertVerification(walletAddress, action, txHash, proofFingerprint, wallet) {
+export async function recordExpertVerification(walletAddress, action, txHash, proofFingerprint, wallet, idempotencyKey = '') {
   if (!walletAddress) throw new Error('Wallet address is not available yet')
   const signerAddress = await resolveWalletAddress(wallet, walletAddress)
   if (!signerAddress) throw new Error('Wallet address is not available yet')
@@ -595,16 +623,17 @@ export async function recordExpertVerification(walletAddress, action, txHash, pr
   const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: NETWORK })
     .addOperation(Operation.invokeContractFunction({
       contract: CONTRACT_ID,
-      function: 'record_expert_verification',
+      function: idempotencyKey ? 'record_expert_verification_once' : 'record_expert_verification',
       args: [
         scv(signerAddress, { type: 'address' }),
         scv(action, { type: 'string' }),
         scv(txHash || '', { type: 'string' }),
         scv(proofFingerprint || '', { type: 'string' }),
+        ...(idempotencyKey ? [scv(idempotencyKey, { type: 'string' })] : []),
       ],
     }))
     .setTimeout(30)
     .build()
 
-  return await sendWrite(tx, wallet, 'record_expert_verification')
+  return await sendWrite(tx, wallet, idempotencyKey ? 'record_expert_verification_once' : 'record_expert_verification')
 }

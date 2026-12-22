@@ -1,4 +1,5 @@
 import { StrKey } from '@stellar/stellar-sdk'
+import { newDispatchUuid, withSubmissionIdentity } from './submissionLifecycle.js'
 
 let _noir = null
 let _backend = null
@@ -315,17 +316,24 @@ function buildCampaignPrefix(publicInputsBytes) {
  * Generate a ZK location proof through the local prover server.
  * Browser proving is available only when VITE_ZK_BROWSER_FALLBACK=true.
  *
- * @param {{ lat: number, lng: number, campaignId?: string, recipientAddress: string, zone?: object }} opts
- * @returns {{ proof: Uint8Array, publicInputsBytes: Uint8Array, nullifier: string }}
+ * Every proving output carries deterministic submission identity: a dispatch
+ * UUID (supplied by the caller or freshly generated) plus an idempotency key
+ * derived from that UUID and the resulting nullifier.
+ *
+ * @param {{ lat: number, lng: number, campaignId?: string, recipientAddress: string, zone?: object, onLog?: Function, dispatchUuid?: string }} opts
+ * @returns {{ proof: Uint8Array, publicInputsBytes: Uint8Array, nullifier: string, dispatchUuid: string, idempotencyKey: string }}
  */
-export async function generateLocationProof({ lat, lng, campaignId = '1', recipientAddress, zone, onLog = () => {} }) {
+export async function generateLocationProof({ lat, lng, campaignId = '1', recipientAddress, zone, onLog = () => {}, dispatchUuid }) {
   const proverUrl = resolveProverUrl()
   const allowBrowserFallback = import.meta.env.VITE_ZK_BROWSER_FALLBACK === 'true'
   const proofZone = normalizeZone(zone)
+  const identityUuid = dispatchUuid || newDispatchUuid()
+  const attachIdentity = proof => withSubmissionIdentity(proof, { dispatchUuid: identityUuid })
 
   if (proverUrl) {
     try {
-      return await _requestServerProof({ lat, lng, campaignId, recipientAddress, zone: proofZone, onLog, proverUrl })
+      const serverProof = await _requestServerProof({ lat, lng, campaignId, recipientAddress, zone: proofZone, onLog, proverUrl })
+      return attachIdentity(serverProof)
     } catch (err) {
       if (!allowBrowserFallback) {
         onLog('ZK prover server is not available')
@@ -340,10 +348,13 @@ export async function generateLocationProof({ lat, lng, campaignId = '1', recipi
 
   if (_proofLock) {
     onLog('Proof already in progress — waiting for it to complete')
-    return _proofLock
+    // The proving work may be shared, but the dispatch identity must not be.
+    // A concurrent caller binds the same nullifier to its own UUID/key pair.
+    return _proofLock.then(attachIdentity)
   }
 
   _proofLock = _browserProof({ lat, lng, campaignId, recipientAddress, zone: proofZone, onLog })
+    .then(attachIdentity)
 
   try {
     return await _proofLock

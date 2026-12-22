@@ -1,6 +1,25 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { buildContentSecurityPolicy, buildSecurityHeaders } from './server/middleware/csp.js'
+
+// Preview/production policy: strict script-src + connect-src covering Horizon
+// and Stellar RPC from both main-thread and worker contexts (dedicated workers
+// inherit the document CSP).
+const previewHeaders = buildSecurityHeaders()
+
+// Dev server additionally needs Vite's inline React Refresh preamble and the
+// HMR websocket, so only the script/connect directives are loosened locally.
+const devCsp = buildContentSecurityPolicy({
+  extraScriptSrc: ["'unsafe-inline'"],
+  extraConnectSrc: [
+    'ws://localhost:3000',
+    'ws://127.0.0.1:3000',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://127.0.0.1:3001',
+  ],
+})
 
 export default defineConfig({
   plugins: [react()],
@@ -17,6 +36,7 @@ export default defineConfig({
     port: 3000,
     open: true,
     headers: {
+      'Content-Security-Policy': devCsp,
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'credentialless',
     },
@@ -29,8 +49,7 @@ export default defineConfig({
   },
   preview: {
     headers: {
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Cross-Origin-Embedder-Policy': 'credentialless',
+      ...previewHeaders,
     },
   },
   optimizeDeps: {
