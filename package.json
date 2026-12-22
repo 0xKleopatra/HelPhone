@@ -41,7 +41,8 @@
     "test:e2e:a11y": "playwright test tests/e2e/a11y.spec.ts",
     "spike:crdt": "node --expose-gc --max-old-space-size=3072 scripts/spikes/crdt_memory_profile.js --heap-snapshots --out docs/spikes/results/crdt-memory-profile.json",
     "spike:zk:build": "bash circuits/recursive_verifier/build.sh 1 && bash circuits/recursive_verifier/build.sh 2 && bash circuits/recursive_verifier/build.sh 5",
-    "spike:zk": "node scripts/spikes/zk_aggregation_benchmark.js --out docs/spikes/results/zk-aggregation.json",
+    "zk:shard": "python3 circuits/scripts/shard-aegis.py circuits/target/aegis.json public/zk-assets",
+    "spike:zk": "node --expose-gc --max-old-space-size=3072 scripts/spikes/zk_aggregation_benchmark.js --out docs/spikes/results/zk-aggregation.json",
     "spike:routing": "node --expose-gc --max-old-space-size=3072 scripts/spikes/routing_benchmark.js --out docs/spikes/results/routing-benchmark.json",
     "spike:storage": "node scripts/spikes/storage_contention_benchmark.js --out docs/spikes/results/storage-contention.json"
   },

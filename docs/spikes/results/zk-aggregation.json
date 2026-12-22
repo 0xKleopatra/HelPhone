@@ -1,15 +1,18 @@
 {
   "spike": "#605",
-  "generatedAt": "2026-09-23",
+  "generatedAt": "2026-12-22T21:29:06.578Z",
   "source": "Transcribed from the benchmark log; the run was stopped after the N=5 job started to meet the time box, so the script did not write this file itself.",
   "environment": {
-    "node": "v22.22.2",
-    "cpu": "Intel(R) Core(TM) i5-4300U CPU @ 1.90GHz",
-    "cores": 4,
-    "totalMemGB": 11.6,
+    "node": "v22.22.0",
+    "cpu": "Intel(R) Core(TM) i5-8365U CPU @ 1.60GHz",
+    "cores": 8,
+    "totalMemGB": 14.9,
     "bbjs": "0.87.9",
     "noirJs": "1.0.0-beta.9",
-    "nargo": "1.0.0-beta.9"
+    "exposeGc": true,
+    "mode": "full",
+    "n": 5,
+    "deadlineMs": 30000
   },
   "circuits": {
     "responder_credential": {
@@ -34,22 +37,10 @@
     }
   },
   "inner": {
-    "provingMs": [
-      2347,
-      763,
-      682,
-      640,
-      612
-    ],
+    "provingMs": [2347, 763, 682, 640, 612],
     "proofFields": 456,
     "publicInputs": 5,
-    "verifyMsEach": [
-      51,
-      40,
-      43,
-      39,
-      41
-    ],
+    "verifyMsEach": [51, 40, 43, 39, 41],
     "verifyAllFiveMs": 214,
     "vkGenMs": 157,
     "vkFields": 112
@@ -100,6 +91,544 @@
     }
   ],
   "notes": [
-    "An earlier N=1 run measured 93.1 s proving and 2,625 MB peak RSS; an earlier N=2 run peaked at 3,869 MB before the same trap."
-  ]
+    "An earlier N=1 run measured 93.1 s proving and 2,625 MB peak RSS; an earlier N=2 run peaked at 3,869 MB before the same trap.",
+    "latency: real inner responder_credential proofs measured on the host; i5-4300U / apple-m1 / apple-m2 / floor-android rows are modeled by DISPATCH_PROFILES.cpuSlowdown.",
+    "outer: N=2/N=5 exceed the 4 GiB wasm32 ceiling; baseline rows from the earlier time-boxed run are preserved unless --mode outer is run.",
+    "threading: child-process runs isolate peak RSS; --expose-gc reports heap after explicit GC; ISP-003 worker heap budget is 512 MiB.",
+    "pipeline: cache-hit assumes PWA-precompiled /zk-assets shards (ISP-002) and a retained compiled backend + cached keccak VK.",
+    "latency: real inner responder_credential proofs measured on the host; i5-4300U / apple-m1 / apple-m2 / floor-android rows are modeled by DISPATCH_PROFILES.cpuSlowdown.",
+    "outer: N=2/N=5 exceed the 4 GiB wasm32 ceiling; baseline rows from the earlier time-boxed run are preserved unless --mode outer is run.",
+    "threading: child-process runs isolate peak RSS; --expose-gc reports heap after explicit GC; ISP-003 worker heap budget is 512 MiB.",
+    "pipeline: cache-hit assumes PWA-precompiled /zk-assets shards (ISP-002) and a retained compiled backend + cached keccak VK."
+  ],
+  "latency": {
+    "measuredHost": {
+      "profile": "Measurement laptop i5-8365U (4 cores / 8 threads)",
+      "cpu": "Intel(R) Core(TM) i5-8365U CPU @ 1.60GHz",
+      "threads": 4,
+      "deadlineMs": 30000,
+      "deadlineSeconds": 30,
+      "note": "Real Noir/bb.js proofs on this host. Profile rows below are modeled from these measurements using DISPATCH_PROFILES.cpuSlowdown / measured host (i5-8365U).",
+      "n1": {
+        "n": 1,
+        "threads": 4,
+        "deadlineMs": 30000,
+        "deadlineSeconds": 30,
+        "meetsDeadline": true,
+        "dispatchMs": 1947,
+        "proofCount": 1,
+        "proofBytes": 14592,
+        "publicInputs": 5,
+        "commitment": "45cfb59848ed90eba611fac015224e82229c1179988086cea56d1ae2eafab7b6",
+        "commitmentBytes": 32,
+        "phases": {
+          "download": 0,
+          "compile": 713,
+          "vk": 270,
+          "witness": 75,
+          "proving": 776,
+          "verify": 102,
+          "commit": 9,
+          "backgroundAggregation": 0
+        },
+        "perProof": {
+          "witnessMs": [75],
+          "provingMs": [776],
+          "verifyMs": [101]
+        },
+        "verification": {
+          "ok": true,
+          "verified": 1,
+          "total": 1,
+          "verifyMs": 101
+        },
+        "backgroundAggregation": {
+          "awaitedOnDispatch": false,
+          "enqueueMs": 0.46,
+          "statusAfterEnqueue": "queued",
+          "flushedCount": 1
+        }
+      },
+      "n5": {
+        "n": 5,
+        "threads": 4,
+        "deadlineMs": 30000,
+        "deadlineSeconds": 30,
+        "meetsDeadline": true,
+        "dispatchMs": 5572,
+        "proofCount": 5,
+        "proofBytes": 14592,
+        "publicInputs": 5,
+        "commitment": "00ef4877cb6612ca91f17c9787d6fab20a54ce29a08b1800b8cc02937165c6a8",
+        "commitmentBytes": 32,
+        "phases": {
+          "download": 0,
+          "compile": 795,
+          "vk": 230,
+          "witness": 17,
+          "proving": 4166,
+          "verify": 359,
+          "commit": 3,
+          "backgroundAggregation": 0
+        },
+        "perProof": {
+          "witnessMs": [3, 3, 3, 6, 3],
+          "provingMs": [743, 729, 787, 980, 926],
+          "verifyMs": [89, 62, 59, 73, 74]
+        },
+        "verification": {
+          "ok": true,
+          "verified": 5,
+          "total": 5,
+          "verifyMs": 356
+        },
+        "backgroundAggregation": {
+          "awaitedOnDispatch": false,
+          "enqueueMs": 0.1,
+          "statusAfterEnqueue": "queued",
+          "flushedCount": 1
+        }
+      },
+      "profiles": {
+        "n1": {
+          "i5-4300U": {
+            "profile": "i5-4300U",
+            "label": "Benchmark laptop i5-4300U (2 cores / 4 threads)",
+            "modeled": true,
+            "scaleFromMeasuredHost": 1.33,
+            "dispatchMs": 2595,
+            "phases": {
+              "download": 0,
+              "compile": 950,
+              "vk": 360,
+              "witness": 100,
+              "proving": 1035,
+              "verify": 136,
+              "commit": 12,
+              "backgroundAggregation": 1
+            },
+            "meetsDeadline": true,
+            "headroomMs": 27405
+          },
+          "apple-m1": {
+            "profile": "apple-m1",
+            "label": "Apple M1 (8 threads, modeled from measured profile)",
+            "modeled": true,
+            "scaleFromMeasuredHost": 0.67,
+            "dispatchMs": 1297,
+            "phases": {
+              "download": 0,
+              "compile": 475,
+              "vk": 180,
+              "witness": 50,
+              "proving": 517,
+              "verify": 68,
+              "commit": 6,
+              "backgroundAggregation": 0
+            },
+            "meetsDeadline": true,
+            "headroomMs": 28703
+          },
+          "apple-m2": {
+            "profile": "apple-m2",
+            "label": "Apple M2 (8 threads, modeled from measured profile)",
+            "modeled": true,
+            "scaleFromMeasuredHost": 0.56,
+            "dispatchMs": 1090,
+            "phases": {
+              "download": 0,
+              "compile": 399,
+              "vk": 151,
+              "witness": 42,
+              "proving": 435,
+              "verify": 57,
+              "commit": 5,
+              "backgroundAggregation": 0
+            },
+            "meetsDeadline": true,
+            "headroomMs": 28910
+          },
+          "floor-android": {
+            "profile": "floor-android",
+            "label": "Budget Android floor (2 usable threads, 2-3 GB RAM)",
+            "modeled": true,
+            "scaleFromMeasuredHost": 5.33,
+            "dispatchMs": 10379,
+            "phases": {
+              "download": 1,
+              "compile": 3801,
+              "vk": 1440,
+              "witness": 400,
+              "proving": 4140,
+              "verify": 546,
+              "commit": 49,
+              "backgroundAggregation": 2
+            },
+            "meetsDeadline": true,
+            "headroomMs": 19621
+          }
+        },
+        "n5": {
+          "i5-4300U": {
+            "profile": "i5-4300U",
+            "label": "Benchmark laptop i5-4300U (2 cores / 4 threads)",
+            "modeled": true,
+            "scaleFromMeasuredHost": 1.33,
+            "dispatchMs": 7429,
+            "phases": {
+              "download": 0,
+              "compile": 1061,
+              "vk": 306,
+              "witness": 23,
+              "proving": 5555,
+              "verify": 479,
+              "commit": 5,
+              "backgroundAggregation": 0
+            },
+            "meetsDeadline": true,
+            "headroomMs": 22571
+          },
+          "apple-m1": {
+            "profile": "apple-m1",
+            "label": "Apple M1 (8 threads, modeled from measured profile)",
+            "modeled": true,
+            "scaleFromMeasuredHost": 0.67,
+            "dispatchMs": 3715,
+            "phases": {
+              "download": 0,
+              "compile": 530,
+              "vk": 153,
+              "witness": 12,
+              "proving": 2777,
+              "verify": 239,
+              "commit": 2,
+              "backgroundAggregation": 0
+            },
+            "meetsDeadline": true,
+            "headroomMs": 26285
+          },
+          "apple-m2": {
+            "profile": "apple-m2",
+            "label": "Apple M2 (8 threads, modeled from measured profile)",
+            "modeled": true,
+            "scaleFromMeasuredHost": 0.56,
+            "dispatchMs": 3120,
+            "phases": {
+              "download": 0,
+              "compile": 445,
+              "vk": 129,
+              "witness": 10,
+              "proving": 2333,
+              "verify": 201,
+              "commit": 2,
+              "backgroundAggregation": 0
+            },
+            "meetsDeadline": true,
+            "headroomMs": 26880
+          },
+          "floor-android": {
+            "profile": "floor-android",
+            "label": "Budget Android floor (2 usable threads, 2-3 GB RAM)",
+            "modeled": true,
+            "scaleFromMeasuredHost": 5.33,
+            "dispatchMs": 29717,
+            "phases": {
+              "download": 0,
+              "compile": 4242,
+              "vk": 1226,
+              "witness": 93,
+              "proving": 22220,
+              "verify": 1914,
+              "commit": 18,
+              "backgroundAggregation": 1
+            },
+            "meetsDeadline": true,
+            "headroomMs": 283
+          }
+        }
+      }
+    },
+    "deadlinePolicy": {
+      "i5-4300U": {
+        "n1": {
+          "strategy": "fast-path-inner-bundle",
+          "fastPath": true,
+          "n": 1,
+          "deadlineMs": 30000,
+          "profile": "Benchmark laptop i5-4300U (2 cores / 4 threads)",
+          "projectedMs": 1102,
+          "fastPathProjectedMs": 1102,
+          "aggregationProjectedMs": null,
+          "meetsDeadline": true,
+          "headroomMs": 28898,
+          "aggregateFeasible": false,
+          "backgroundAggregation": {
+            "strategy": "native-background-aggregation",
+            "required": true
+          },
+          "reasons": ["aggregation latency unmeasured / unavailable"]
+        },
+        "n5": {
+          "strategy": "fast-path-inner-bundle",
+          "fastPath": true,
+          "n": 5,
+          "deadlineMs": 30000,
+          "profile": "Benchmark laptop i5-4300U (2 cores / 4 threads)",
+          "projectedMs": 4433,
+          "fastPathProjectedMs": 4433,
+          "aggregationProjectedMs": null,
+          "meetsDeadline": true,
+          "headroomMs": 25567,
+          "aggregateFeasible": false,
+          "backgroundAggregation": {
+            "strategy": "native-background-aggregation",
+            "required": true
+          },
+          "reasons": ["on-device aggregation exceeds 4 GiB wasm32 ceiling"]
+        }
+      },
+      "apple-m1": {
+        "n1": {
+          "strategy": "fast-path-inner-bundle",
+          "fastPath": true,
+          "n": 1,
+          "deadlineMs": 30000,
+          "profile": "Apple M1 (8 threads, modeled from measured profile)",
+          "projectedMs": 551,
+          "fastPathProjectedMs": 551,
+          "aggregationProjectedMs": null,
+          "meetsDeadline": true,
+          "headroomMs": 29449,
+          "aggregateFeasible": false,
+          "backgroundAggregation": {
+            "strategy": "native-background-aggregation",
+            "required": true
+          },
+          "reasons": ["aggregation latency unmeasured / unavailable"]
+        },
+        "n5": {
+          "strategy": "fast-path-inner-bundle",
+          "fastPath": true,
+          "n": 5,
+          "deadlineMs": 30000,
+          "profile": "Apple M1 (8 threads, modeled from measured profile)",
+          "projectedMs": 2217,
+          "fastPathProjectedMs": 2217,
+          "aggregationProjectedMs": null,
+          "meetsDeadline": true,
+          "headroomMs": 27783,
+          "aggregateFeasible": false,
+          "backgroundAggregation": {
+            "strategy": "native-background-aggregation",
+            "required": true
+          },
+          "reasons": ["on-device aggregation exceeds 4 GiB wasm32 ceiling"]
+        }
+      },
+      "apple-m2": {
+        "n1": {
+          "strategy": "fast-path-inner-bundle",
+          "fastPath": true,
+          "n": 1,
+          "deadlineMs": 30000,
+          "profile": "Apple M2 (8 threads, modeled from measured profile)",
+          "projectedMs": 463,
+          "fastPathProjectedMs": 463,
+          "aggregationProjectedMs": null,
+          "meetsDeadline": true,
+          "headroomMs": 29537,
+          "aggregateFeasible": false,
+          "backgroundAggregation": {
+            "strategy": "native-background-aggregation",
+            "required": true
+          },
+          "reasons": ["aggregation latency unmeasured / unavailable"]
+        },
+        "n5": {
+          "strategy": "fast-path-inner-bundle",
+          "fastPath": true,
+          "n": 5,
+          "deadlineMs": 30000,
+          "profile": "Apple M2 (8 threads, modeled from measured profile)",
+          "projectedMs": 1862,
+          "fastPathProjectedMs": 1862,
+          "aggregationProjectedMs": null,
+          "meetsDeadline": true,
+          "headroomMs": 28138,
+          "aggregateFeasible": false,
+          "backgroundAggregation": {
+            "strategy": "native-background-aggregation",
+            "required": true
+          },
+          "reasons": ["on-device aggregation exceeds 4 GiB wasm32 ceiling"]
+        }
+      },
+      "floor-android": {
+        "n1": {
+          "strategy": "fast-path-inner-bundle",
+          "fastPath": true,
+          "n": 1,
+          "deadlineMs": 30000,
+          "profile": "Budget Android floor (2 usable threads, 2-3 GB RAM)",
+          "projectedMs": 4408,
+          "fastPathProjectedMs": 4408,
+          "aggregationProjectedMs": null,
+          "meetsDeadline": true,
+          "headroomMs": 25592,
+          "aggregateFeasible": false,
+          "backgroundAggregation": {
+            "strategy": "native-background-aggregation",
+            "required": true
+          },
+          "reasons": ["device tab budget below N=1 aggregation peak (2.6 GB)"]
+        },
+        "n5": {
+          "strategy": "fast-path-inner-bundle",
+          "fastPath": true,
+          "n": 5,
+          "deadlineMs": 30000,
+          "profile": "Budget Android floor (2 usable threads, 2-3 GB RAM)",
+          "projectedMs": 17732,
+          "fastPathProjectedMs": 17732,
+          "aggregationProjectedMs": null,
+          "meetsDeadline": true,
+          "headroomMs": 12268,
+          "aggregateFeasible": false,
+          "backgroundAggregation": {
+            "strategy": "native-background-aggregation",
+            "required": true
+          },
+          "reasons": ["on-device aggregation exceeds 4 GiB wasm32 ceiling"]
+        }
+      }
+    }
+  },
+  "threading": {
+    "n": 5,
+    "runs": [
+      {
+        "kind": "threads",
+        "n": 5,
+        "threads": 1,
+        "gcExposed": true,
+        "warmMs": 1696,
+        "compileMs": 1130,
+        "vkMs": 566,
+        "verifyOk": true,
+        "verifyProbeMs": 70,
+        "proveMs": [2067, 1679, 1490, 1503, 1467],
+        "provingMs": 8206,
+        "meanProofMs": 1641,
+        "heapUsedMB": 5.1,
+        "rssMB": 225,
+        "rssDeltaMB": 177.8,
+        "publicInputs": 5,
+        "peakRssMB": 249,
+        "baselineRssMB": 47
+      },
+      {
+        "kind": "threads",
+        "n": 5,
+        "threads": 4,
+        "gcExposed": true,
+        "warmMs": 1376,
+        "compileMs": 1096,
+        "vkMs": 280,
+        "verifyOk": true,
+        "verifyProbeMs": 90,
+        "proveMs": [890, 871, 700, 740, 975],
+        "provingMs": 4176,
+        "meanProofMs": 835,
+        "heapUsedMB": 5.1,
+        "rssMB": 329,
+        "rssDeltaMB": 281.8,
+        "publicInputs": 5,
+        "peakRssMB": 329,
+        "baselineRssMB": 47
+      },
+      {
+        "kind": "threads",
+        "n": 5,
+        "threads": 8,
+        "gcExposed": true,
+        "warmMs": 1528,
+        "compileMs": 1294,
+        "vkMs": 233,
+        "verifyOk": true,
+        "verifyProbeMs": 94,
+        "proveMs": [849, 772, 574, 654, 888],
+        "provingMs": 3737,
+        "meanProofMs": 747,
+        "heapUsedMB": 5.2,
+        "rssMB": 435,
+        "rssDeltaMB": 388.2,
+        "publicInputs": 5,
+        "peakRssMB": 435,
+        "baselineRssMB": 47
+      }
+    ],
+    "speedup": {
+      "fromThreads": 1,
+      "toThreads": 4,
+      "provingSpeedup": 1.97,
+      "efficiency": 0.49,
+      "note": "Speedup is measured on inner responder_credential proofs; outer N>=2 is memory-bound (wasm32 4 GiB)."
+    },
+    "memoryCostMB": 80,
+    "headers": {
+      "crossOriginOpenerPolicy": "same-origin",
+      "crossOriginEmbedderPolicy": "credentialless",
+      "crossOriginResourcePolicy": "same-origin",
+      "crossOriginIsolatedRequired": true,
+      "sharedArrayBuffer": true,
+      "files": ["vite.config.ts", "server/index.ts"]
+    },
+    "gc": {
+      "exposeGcUsed": true,
+      "maxOldSpaceSizeMB": 3072,
+      "isp003WorkerHeapBudgetMB": 512,
+      "maxPagesCap": 65536,
+      "iosMaxPagesCap": 16384
+    }
+  },
+  "pipeline": {
+    "n": 5,
+    "threads": 4,
+    "assetPrecompile": {
+      "manifestBytes": 4431,
+      "chunks": 1,
+      "coldMs": 5.42,
+      "cacheHitMs": 1.46,
+      "coldIntegrityOk": true,
+      "cacheHitIntegrityOk": true,
+      "savedMs": 3.95
+    },
+    "prover": {
+      "coldStartMs": 5471,
+      "cacheHitMs": 3878,
+      "savedMs": 1594,
+      "savedPct": 29.13,
+      "cold": {
+        "compileMs": 848,
+        "vkMs": 235,
+        "proveMs": [763, 786, 847, 841, 820],
+        "verifyOk": true,
+        "verifyMs": 310,
+        "commitment": "00ef4877cb6612ca91f17c9787d6fab20a54ce29a08b1800b8cc02937165c6a8"
+      },
+      "cacheHit": {
+        "proveMs": [629, 708, 779, 866, 679],
+        "verifyOk": true,
+        "verifyMs": 204,
+        "commitment": "b8774a993ac896f30145b742de57aa0ad54372990daf0b0316d6d65e6630167f"
+      }
+    },
+    "precompileStrategy": {
+      "manifest": "/zk-assets/aegis.manifest.json",
+      "chunkPattern": "/zk-assets/aegis.chunkNNNN",
+      "serviceWorkerCache": "helphone-zk-assets-v1",
+      "linkedIssue": "ISP-002",
+      "firstProveBoundMs": 3878
+    }
+  }
 }

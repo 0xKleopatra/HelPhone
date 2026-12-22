@@ -19,6 +19,43 @@ app.use(compression({ threshold: 1024, debug: process.env.DEBUG_COMPRESSION === 
 app.use(logger({ slowThresholdMs: 1000 }))
 app.use(poolMonitorMiddleware)
 
+// Cross-origin isolation (#581/#605): SharedArrayBuffer-backed multithreaded
+// Barretenberg proving requires COOP same-origin + COEP credentialless.
+// credentialless keeps Mapbox CDN tiles/workers compatible while stripping
+// credentials from no-CORS subresources. Keep in sync with vite.config.ts.
+const CSP_CONNECT_SRC = [
+  "'self'",
+  'https://soroban-testnet.stellar.org',
+  'https://mainnet.sorobanrpc.com',
+  'https://horizon-testnet.stellar.org',
+  'https://horizon.stellar.org',
+  'https://api.mapbox.com',
+  'https://events.mapbox.com',
+  'https://helphone.onrender.com',
+].join(' ')
+
+app.use((_req, res, next) => {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
+  res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless')
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "script-src 'self' 'wasm-unsafe-eval'",
+      "style-src 'self' 'unsafe-inline'",
+      `connect-src ${CSP_CONNECT_SRC}`,
+      "worker-src 'self' blob:",
+      "img-src 'self' data: blob: https://api.mapbox.com https://*.tiles.mapbox.com",
+      "media-src 'self'",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "frame-ancestors 'none'",
+    ].join('; '),
+  )
+  next()
+})
+
 // Solves Issue 1: Restrict CORS policy on ZK Prover Server
 app.use(cors({
   origin: process.env.ALLOWED_ORIGINS 
@@ -34,6 +71,7 @@ let _noir = null
 let _backend = null
 let _ready = false
 let _readyPromise = null
+const _aggregationQueue = new Map()
 
 async function ensureProver() {
   if (_ready) return
@@ -115,6 +153,34 @@ app.post('/zk/prove', async (req, res) => {
     console.error('[prover] Error:', err)
     res.status(500).json({ success: false, error: err.message })
   }
+})
+
+// Fast-path handoff (#605): the browser already proved and verified each tiny
+// inner proof and committed a bundle digest on-chain. Accept the bundle into
+// the background aggregation queue without making dispatch wait for folding.
+app.post('/zk/aggregate', (req, res) => {
+  const { commitment, proofCount, bundle } = req.body || {}
+  if (typeof commitment !== 'string' || !/^[0-9a-f]{64}$/i.test(commitment)) {
+    return res.status(400).json({ ok: false, error: 'commitment must be a 64-char hex digest' })
+  }
+  const key = commitment.toLowerCase()
+  if (!_aggregationQueue.has(key)) {
+    _aggregationQueue.set(key, {
+      commitment: key,
+      proofCount: Number(proofCount) || bundle?.proofCount || 0,
+      status: 'pending',
+      enqueuedAt: new Date().toISOString(),
+      attempts: 0,
+      bundle: bundle || null,
+    })
+  }
+  res.status(202).json({ ok: true, ..._aggregationQueue.get(key), bundle: undefined })
+})
+
+app.get('/zk/aggregate/:commitment', (req, res) => {
+  const entry = _aggregationQueue.get(String(req.params.commitment).toLowerCase())
+  if (!entry) return res.status(404).json({ ok: false, error: 'Unknown bundle commitment' })
+  res.json({ ok: true, ...entry, bundle: undefined })
 })
 
 app.listen(PORT, () => {

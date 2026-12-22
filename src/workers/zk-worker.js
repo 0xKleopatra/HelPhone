@@ -1,3 +1,10 @@
+import { createFastPathProver } from "../utils/zkProver.js";
+import {
+  buildFastPathBundle,
+  verifyFastPathBundle,
+  FAST_PATH_STRATEGY,
+} from "../lib/zkDispatch.js";
+
 let _noir = null;
 let _backend = null;
 let _Noir = null;
@@ -6,6 +13,9 @@ let _circuitArtifact = null;
 let _humanityCircuitArtifact = null;
 let _humanityNoir = null;
 let _humanityBackend = null;
+let _fastPathArtifact = null;
+let _fastPathProver = null;
+let _fastPathThreads = null;
 
 const PROVER_INIT_TIMEOUT_MS = 2 * 60 * 1000;
 const PROOF_TIMEOUT_MS = 5 * 60 * 1000;
@@ -31,11 +41,21 @@ const BB_LOG_PATTERNS = [
   },
 ];
 
-
 // ── WASM Linear Memory Pool (performance hardening: 512MB cap, buffer recycling) ──
 const MAX_MEMORY_BYTES = 512 * 1024 * 1024;
-const BUCKET_SIZES = [4 * 1024, 16 * 1024, 64 * 1024, 256 * 1024, 1 * 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024];
-function bucketFor(size) { for (const b of BUCKET_SIZES) if (size <= b) return b; return Math.ceil(size / (64 * 1024)) * 64 * 1024; }
+const BUCKET_SIZES = [
+  4 * 1024,
+  16 * 1024,
+  64 * 1024,
+  256 * 1024,
+  1 * 1024 * 1024,
+  4 * 1024 * 1024,
+  16 * 1024 * 1024,
+];
+function bucketFor(size) {
+  for (const b of BUCKET_SIZES) if (size <= b) return b;
+  return Math.ceil(size / (64 * 1024)) * 64 * 1024;
+}
 class WorkerMemoryPool {
   constructor() {
     this.pools = new Map();
@@ -45,9 +65,14 @@ class WorkerMemoryPool {
   }
   allocate(size) {
     const bucket = bucketFor(size);
-    if (this.totalAllocated + bucket > MAX_MEMORY_BYTES) throw new Error('Worker WASM memory cap 512MB exceeded');
+    if (this.totalAllocated + bucket > MAX_MEMORY_BYTES)
+      throw new Error("Worker WASM memory cap 512MB exceeded");
     let buf = this.pools.get(bucket)?.pop();
-    if (buf) { /* reuse */ } else { buf = new ArrayBuffer(bucket); }
+    if (buf) {
+      /* reuse */
+    } else {
+      buf = new ArrayBuffer(bucket);
+    }
     this.active.add(buf);
     this.totalAllocated += bucket;
     return buf;
@@ -58,12 +83,20 @@ class WorkerMemoryPool {
     if (!this.active.has(ab)) return;
     this.active.delete(ab);
     this.totalAllocated -= ab.byteLength;
-    try { new Uint8Array(ab).fill(0); } catch {}
+    try {
+      new Uint8Array(ab).fill(0);
+    } catch {}
     const bucket = ab.byteLength;
     if (!this.pools.has(bucket)) this.pools.set(bucket, []);
     this.pools.get(bucket).push(ab);
   }
-  stats() { return { totalAllocated: this.totalAllocated, pooled: [...this.pools.values()].reduce((a, b) => a + b.length, 0), active: this.active.size }; }
+  stats() {
+    return {
+      totalAllocated: this.totalAllocated,
+      pooled: [...this.pools.values()].reduce((a, b) => a + b.length, 0),
+      active: this.active.size,
+    };
+  }
 }
 const memPool = new WorkerMemoryPool();
 
@@ -79,11 +112,108 @@ function createBarretenbergLogger(onLog) {
   };
 }
 
-function getThreadCount() {
-  if (!self.crossOriginIsolated || typeof SharedArrayBuffer === "undefined") return 1;
+function getThreadCount(requested) {
+  // SharedArrayBuffer-backed worker threads require cross-origin isolation.
+  // Without COOP/COEP headers, stay single-threaded instead of failing.
+  if (!self.crossOriginIsolated || typeof SharedArrayBuffer === "undefined")
+    return 1;
   const available =
     typeof navigator !== "undefined" ? navigator.hardwareConcurrency : 4;
-  return Math.max(1, Math.min(available, 8));
+  const wanted =
+    requested !== undefined && requested !== null
+      ? Number(requested)
+      : available;
+  const threads =
+    Number.isFinite(wanted) && wanted > 0
+      ? Math.min(Math.floor(wanted), available)
+      : available;
+  return Math.max(1, Math.min(threads, 8));
+}
+
+async function getFastPathArtifact() {
+  if (_fastPathArtifact) return _fastPathArtifact;
+  const circuitModule =
+    await import("../../circuits/responder_credential/target/responder_credential.json");
+  const circuit = circuitModule.default || circuitModule;
+  _fastPathArtifact = {
+    ...circuit,
+    bytecode: normalizeBase64(circuit.bytecode, "Fast-path circuit bytecode"),
+    debug_symbols: circuit.debug_symbols
+      ? normalizeBase64(
+          circuit.debug_symbols,
+          "Fast-path circuit debug symbols",
+        )
+      : circuit.debug_symbols,
+  };
+  return _fastPathArtifact;
+}
+
+async function getFastPathProver({ threads, onLog } = {}) {
+  const resolvedThreads = getThreadCount(threads);
+  if (_fastPathProver && _fastPathThreads !== resolvedThreads) {
+    await _fastPathProver.destroy().catch(() => {});
+    _fastPathProver = null;
+  }
+  if (!_fastPathProver) {
+    const artifact = await getFastPathArtifact();
+    onLog?.("Fast-path circuit loaded");
+    _fastPathProver = createFastPathProver({
+      innerCircuit: artifact,
+      threads: resolvedThreads,
+    });
+    _fastPathThreads = resolvedThreads;
+  }
+  return _fastPathProver;
+}
+
+async function warmFastPath({ threads, onLog } = {}) {
+  const prover = await getFastPathProver({ threads, onLog });
+  onLog?.("Preparing fast-path prover and cached VK");
+  const timings = await prover.warm();
+  return { ready: true, threads: _fastPathThreads, ...timings };
+}
+
+async function proveFastPath({ instances, deadlineMs, threads, onLog } = {}) {
+  if (!Array.isArray(instances) || instances.length === 0) {
+    throw new Error("proveFastPath requires an instances array");
+  }
+  const prover = await getFastPathProver({ threads, onLog });
+  const warmed = await prover.warm();
+  const proofs = [];
+  const witnessMs = [];
+  const provingMs = [];
+  for (let i = 0; i < instances.length; i++) {
+    onLog?.(`Proving responder credential ${i + 1}/${instances.length}`);
+    const timed = await prover.proveWithTiming(instances[i]);
+    witnessMs.push(Math.round(timed.timings.witnessMs));
+    provingMs.push(Math.round(timed.timings.proveMs));
+    proofs.push({ proof: timed.proof, publicInputs: timed.publicInputs });
+  }
+  const bundle = await buildFastPathBundle({ proofs, deadlineMs });
+  onLog?.("Verifying fast-path proofs with cached keccak VK");
+  const verification = await verifyFastPathBundle(bundle, {
+    verifyInner: (proofData) => prover.verify(proofData),
+    deadlineMs: bundle.deadlineMs,
+  });
+  if (!verification.ok) {
+    const error = new Error(
+      `Fast-path verification failed: ${verification.failure || `${verification.failed}/${verification.total} invalid`}`,
+    );
+    error.verification = verification;
+    throw error;
+  }
+  return {
+    bundle,
+    verification,
+    commitment: bundle.commitment,
+    proofCount: bundle.proofCount,
+    strategy: FAST_PATH_STRATEGY,
+    threads: _fastPathThreads,
+    compileMs: Math.round(warmed.compileMs),
+    vkMs: Math.round(warmed.vkMs),
+    witnessMs,
+    provingMs,
+  };
 }
 
 async function getCircuitArtifact() {
@@ -193,9 +323,16 @@ async function initHumanity(onLog = () => {}) {
 async function runWithProgress(
   label,
   task,
-  { onLog, timeoutMs, firstProgressMs = 8000, progressEveryMs = 15000, progressMessage },
+  {
+    onLog,
+    timeoutMs,
+    firstProgressMs = 8000,
+    progressEveryMs = 15000,
+    progressMessage,
+  },
 ) {
-  const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const startedAt =
+    typeof performance !== "undefined" ? performance.now() : Date.now();
   let done = false;
   let progressInterval = null;
   let timeoutId = null;
@@ -276,11 +413,12 @@ function isProverReady() {
 self.onmessage = async (event) => {
   const data = event.data || {};
   // Support both legacy {type: 'prove'} and {action: 'prove'} protocols plus upstream actions
-  const isProve = data.type === 'prove' || data.action === 'prove';
+  const isProve = data.type === "prove" || data.action === "prove";
   if (isProve) {
     const id = data.id;
     const inputs = data.inputs || data.payload?.inputs;
-    const progress = (msg) => self.postMessage({ type: 'progress', id, action: 'log', message: msg });
+    const progress = (msg) =>
+      self.postMessage({ type: "progress", id, action: "log", message: msg });
     let witnessBuf = null;
     let proofBuf = null;
     try {
@@ -288,18 +426,34 @@ self.onmessage = async (event) => {
       await warmProver(onLog);
       witnessBuf = memPool.allocate(256 * 1024);
       proofBuf = memPool.allocate(4 * 1024 * 1024);
-      progress('Executing witness');
+      progress("Executing witness");
       // Ensure init
       if (!_noir || !_backend) await init(onLog);
       const artifact = await getCircuitArtifact();
       // Re-use init if needed (already warmed)
       const { witness, returnValue } = await _noir.execute(inputs);
-      progress('Generating proof');
+      progress("Generating proof");
       const { proof } = await _backend.generateProof(witness);
-      const proofBytes = proof instanceof Uint8Array ? proof : new Uint8Array(proof);
-      self.postMessage({ type: 'done', id, action: 'proveComplete', proof: proofBytes, publicInputs: returnValue, memStats: memPool.stats() }, [proofBytes.buffer]);
+      const proofBytes =
+        proof instanceof Uint8Array ? proof : new Uint8Array(proof);
+      self.postMessage(
+        {
+          type: "done",
+          id,
+          action: "proveComplete",
+          proof: proofBytes,
+          publicInputs: returnValue,
+          memStats: memPool.stats(),
+        },
+        [proofBytes.buffer],
+      );
     } catch (error) {
-      self.postMessage({ type: 'error', id: data.id, action: 'error', error: error.message || String(error) });
+      self.postMessage({
+        type: "error",
+        id: data.id,
+        action: "error",
+        error: error.message || String(error),
+      });
     } finally {
       if (witnessBuf) memPool.release(witnessBuf);
       if (proofBuf) memPool.release(proofBuf);
@@ -331,6 +485,49 @@ self.onmessage = async (event) => {
         };
         await initHumanity(onLog);
         self.postMessage({ id, action: "initHumanityComplete", success: true });
+        break;
+      }
+
+      case "warmFastPath": {
+        const onLog = (msg) => {
+          self.postMessage({ id, action: "log", message: msg });
+        };
+        const result = await warmFastPath({ threads: payload?.threads, onLog });
+        self.postMessage({
+          id,
+          action: "warmFastPathComplete",
+          success: true,
+          result,
+        });
+        break;
+      }
+
+      case "proveFastPath": {
+        const onLog = (msg) => {
+          self.postMessage({ id, action: "log", message: msg });
+        };
+        const result = await proveFastPath({
+          instances: payload?.instances ?? data.instances,
+          deadlineMs: payload?.deadlineMs ?? data.deadlineMs,
+          threads: payload?.threads,
+          onLog,
+        });
+        self.postMessage({
+          id,
+          action: "fastPathComplete",
+          success: true,
+          result,
+        });
+        break;
+      }
+
+      case "configure": {
+        self.postMessage({
+          id,
+          action: "configureComplete",
+          success: true,
+          result: { threads: getThreadCount(payload?.threads) },
+        });
         break;
       }
 

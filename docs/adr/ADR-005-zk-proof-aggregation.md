@@ -13,13 +13,13 @@ Toolchain: nargo 1.0.0-beta.9 with bb.js 0.87.9 (UltraHonk), proving in WASM on 
 
 ## What was measured
 
-| | Gates (dyadic) | Prove (4 threads) | Peak memory | Verify, VK cached |
-|---|---|---|---|---|
-| Inner `responder_credential` | 3,738 (2^12) | 0.6–2.3 s | — | **~40 ms** each |
-| 5 inner proofs verified one by one | — | — | — | **214 ms** in total |
-| Aggregator, N=1 (wraps 1 proof) | 664,993 (2^20) | **99 s** | **2.6 GB** | 39 ms |
-| Aggregator, N=2 | 1,389,265 (2^21) | **out of memory** | 4.0 GB, then trap | — |
-| Aggregator, N=5 | 3,562,082 (2^22) | **out of memory** | above the 4 GiB WASM limit | — |
+|                                    | Gates (dyadic)   | Prove (4 threads) | Peak memory                | Verify, VK cached   |
+| ---------------------------------- | ---------------- | ----------------- | -------------------------- | ------------------- |
+| Inner `responder_credential`       | 3,738 (2^12)     | 0.6–2.3 s         | —                          | **~40 ms** each     |
+| 5 inner proofs verified one by one | —                | —                 | —                          | **214 ms** in total |
+| Aggregator, N=1 (wraps 1 proof)    | 664,993 (2^20)   | **99 s**          | **2.6 GB**                 | 39 ms               |
+| Aggregator, N=2                    | 1,389,265 (2^21) | **out of memory** | 4.0 GB, then trap          | —                   |
+| Aggregator, N=5                    | 3,562,082 (2^22) | **out of memory** | above the 4 GiB WASM limit | —                   |
 
 Each in-circuit UltraHonk verification costs about **710k gates**. The aggregated proof is the same size as one inner proof: 14,592 bytes (456 fields).
 
@@ -39,3 +39,7 @@ Each in-circuit UltraHonk verification costs about **710k gates**. The aggregate
   - `std::hash::poseidon2::Poseidon2` is not public in Noir 1.0.0-beta.9, so the aggregator implements its own Poseidon2 sponge, mirrored on the host (`hashVkFields`).
   - nargo 1.0.0-beta.9 cannot build packages nested under `circuits/Nargo.toml`, the existing `aegis` package. `circuits/recursive_verifier/build.sh` stages both packages in a temp directory.
 - **Not measured:** On-chain verification cost on Soroban and on EVM. The Soroban `noir_verifier` contract is not in this repository, and no EVM toolchain was available. The report gives a clearly labelled cost model and the steps to measure it.
+
+## Update (#605 P0 dispatch latency)
+
+Fast-path decision recorded in the spike report: dispatch uses the 30 s deadline policy and `fast-path-inner-bundle` strategy — prove tiny `responder_credential` proofs on-device (2^12), verify every inner proof locally with the cached keccak VK, commit a SHA-256 bundle digest on-chain (`BundleCommitmentRegistry`), and fold in native background aggregation without awaiting it on dispatch. Verified on Soroban testnet with real bb.js proofs and a negative mutated-proof check (`VerificationFailed`); see `docs/spikes/results/noir-verifier-testnet.json` and `docs/spikes/605-zk-circuit-complexity-benchmark.md`.

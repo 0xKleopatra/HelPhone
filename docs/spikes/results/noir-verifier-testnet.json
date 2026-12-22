@@ -1,0 +1,162 @@
+{
+  "spike": "#605",
+  "generatedAt": "2026-12-22T22:30:00.000Z",
+  "network": "testnet",
+  "rpc": "https://soroban-testnet.stellar.org",
+  "sourceAccount": "deployer (GBAWEM6LAMZQIW6JRQPLEIZBZTQHRCUYGTZNCYIWD2BXOF4DE4QYA7OM)",
+  "toolchain": {
+    "stellar": "27.1.0",
+    "rust": "cargo/rustc with wasm32v1-none",
+    "sorobanSdk": "26.0.1",
+    "bbjs": "0.87.9",
+    "noirJs": "1.0.0-beta.9"
+  },
+  "verifierContract": {
+    "id": "CDL5GBBIWDEULOBT6KURFTF4SRT3NYJ6SBCJDMFYHP3WBMDFOL5MW7GA",
+    "wasm": "contracts/noir_verifier/target/wasm32v1-none/release/noir_verifier.wasm",
+    "wasmSha256": "e854b8ce073bd7a1d47ef4315009473160edadfb5d360b82ef223d674d577691",
+    "deployUploadTx": "bf676c009648fa7e96dfc872d9c4593fb450c8513ee1a5224960a0c026ee973b",
+    "deployTx": "6afb9a89868c7b1351d40aa27bcafce81088f53836e2a47f113fc2f38b618895",
+    "deployLedgers": [6390021, 6390023],
+    "vkBytes": 1760,
+    "vkSha256": "0f54c9dcae86435b095630547e0e73897e792e653704ae27eafa4ccc93c865ef",
+    "vkMatchesOnChain": true,
+    "vkByteLengthCheck": {
+      "bytecode": "3520 hex chars = 1760 bytes",
+      "matchesFixture": true
+    },
+    "errorEnum": {
+      "1": "VkInvalidLength",
+      "2": "VkInvalidParameters",
+      "3": "ProofParseError",
+      "4": "VerificationFailed",
+      "5": "VkNotSet",
+      "6": "AlreadyInitialized"
+    }
+  },
+  "fixtures": {
+    "proof": {
+      "path": "contracts/noir_verifier/fixtures/inner-keccak-proof.bin",
+      "bytes": 14592,
+      "fields": 456,
+      "sha256": "fe0309897b0c5698a0c60f606d35d02a60c442cb1a5a3b297d490ef26721fea2"
+    },
+    "publicInputs": {
+      "path": "contracts/noir_verifier/fixtures/inner-keccak-public-inputs.bin",
+      "bytes": 160,
+      "fields": 5,
+      "sha256": "6669d02797674ad581fb1365e268088914d7e3af17678cc3158d676d4bbaece3"
+    },
+    "verificationKey": {
+      "path": "contracts/noir_verifier/fixtures/inner-keccak-vk.bin",
+      "bytes": 1760,
+      "sha256": "0f54c9dcae86435b095630547e0e73897e792e653704ae27eafa4ccc93c865ef"
+    },
+    "meta": {
+      "path": "contracts/noir_verifier/fixtures/inner-keccak-meta.json",
+      "sha256": "9ce69b22c5ea72feda16727564961c8aa4a4ccb609e0eb4093cfabd3619a318d"
+    },
+    "bundle5": {
+      "path": "contracts/noir_verifier/fixtures/fast-path-bundle-5.json",
+      "metadataPath": "contracts/noir_verifier/fixtures/fast-path-bundle-5-metadata.json",
+      "commitment": "00ef4877cb6612ca91f17c9787d6fab20a54ce29a08b1800b8cc02937165c6a8",
+      "proofCount": 5,
+      "proofBytes": 14592,
+      "proofsSha256": [
+        "ceb0d5c4182735340d132d8afe163452af3a701d236bafec6e0fbe908c587713"
+      ],
+      "offchainVerifyMs": 221,
+      "offchainPerProofMs": [61, 40, 40, 42, 38],
+      "bbjsVerifyOk": true,
+      "onChainSimulations": [
+        {
+          "proofIndex": 0,
+          "result": "success (null)"
+        },
+        {
+          "proofIndex": 1,
+          "result": "success (null)"
+        },
+        {
+          "proofIndex": 2,
+          "result": "success (null)"
+        },
+        {
+          "proofIndex": 3,
+          "result": "success (null)"
+        },
+        {
+          "proofIndex": 4,
+          "result": "success (null)"
+        }
+      ]
+    }
+  },
+  "positiveVerification": {
+    "fixtureProof": {
+      "tx": "0d4a97b4f4f77152f9d007b345ac0a3580d68042fca66659e0d64d6b36e30f36",
+      "ledger": 6390026,
+      "status": "SUCCESS",
+      "rpcStatus": "SUCCESS",
+      "rpcCreatedAt": "1797973787"
+    },
+    "committedBundleProof0": {
+      "tx": "304b974f5e797ca11e67b7ded4fef48df1908e91de4ffa1e3b1cb31925bbb35b",
+      "ledger": 6390158,
+      "status": "SUCCESS",
+      "rpcStatus": "SUCCESS",
+      "rpcCreatedAt": "1797974447",
+      "commitment": "00ef4877cb6612ca91f17c9787d6fab20a54ce29a08b1800b8cc02937165c6a8"
+    },
+    "allFiveBundleProofsSimulated": true
+  },
+  "negativeVerification": {
+    "mutation": "flip low bit at proof byte offset len/2",
+    "command": "stellar contract invoke --id CDL5GBBIWDEULOBT6KURFTF4SRT3NYJ6SBCJDMFYHP3WBMDFOL5MW7GA --source deployer --network testnet --send no -- verify_proof --public_inputs-file-path tablet-pi --proof_bytes-file-path mutated-proof",
+    "exitCode": 1,
+    "result": "HostError: Error(Contract, #4)",
+    "mappedError": "VerificationFailed",
+    "rejected": true
+  },
+  "commitmentRegistry": {
+    "id": "CAJWEHPFCNZZLVINLUC4RJO33EA4NAFVYBLR4KPZ6VIL2FW2KWLKMZNF",
+    "wasm": "contracts/noir_verifier/target/wasm32v1-none/release/bundle_commitment_registry.wasm",
+    "wasmSha256": "b23cd46a346eebc0984e51fd93abc84765d8c200126c4b0239da12daa236a780",
+    "deployUploadTx": "540503f9929ae1a188639943a5621d2b3b40115952b8b3b5d48b4419ceb290a2",
+    "deployTx": "3da0012ad0c4741ffbd87da073af203d10be8456143a735eca67b93824f53815",
+    "deployLedgers": [6390045, 6390047],
+    "anchor": {
+      "tx": "2f95f7a9735916a6bf126085b00d19b205e8c769e11ac78535b6ac14e4bf55a9",
+      "ledger": 6390151,
+      "status": "SUCCESS",
+      "rpcStatus": "SUCCESS",
+      "commitment": "00ef4877cb6612ca91f17c9787d6fab20a54ce29a08b1800b8cc02937165c6a8",
+      "record": {
+        "anchored_at": 1797974412,
+        "incident_id": 604605,
+        "min_level": 2,
+        "now_epoch": 1900000000,
+        "proof_count": 5
+      }
+    },
+    "get": {
+      "anchored_at": 1797974412,
+      "incident_id": 604605,
+      "min_level": 2,
+      "now_epoch": 1900000000,
+      "proof_count": 5
+    }
+  },
+  "reproduce": [
+    "cd contracts/noir_verifier && cargo build --release --target wasm32v1-none -p noir_verifier -p bundle_commitment_registry",
+    "stellar contract deploy --wasm contracts/noir_verifier/target/wasm32v1-none/release/noir_verifier.wasm --source deployer --network testnet -- --vk_bytes-file-path contracts/noir_verifier/fixtures/inner-keccak-vk.bin",
+    "stellar contract invoke --id <VERIFIER_ID> --source deployer --network testnet --send yes -- verify_proof --public_inputs-file-path contracts/noir_verifier/fixtures/inner-keccak-public-inputs.bin --proof_bytes-file-path contracts/noir_verifier/fixtures/inner-keccak-proof.bin",
+    "stellar contract deploy --wasm contracts/noir_verifier/target/wasm32v1-none/release/bundle_commitment_registry.wasm --source deployer --network testnet",
+    "stellar contract invoke --id <REGISTRY_ID> --source deployer --network testnet --send yes -- anchor --commitment <64-hex> --proof_count 5 --incident_id 604605 --min_level 2 --now_epoch 1900000000"
+  ],
+  "notes": [
+    "No mocks: proofs and VK are real bb.js 0.87.9 keccak UltraHonk artifacts; Rust verifier test verify_simple_circuit_proof_succeeds passed locally and the deployed Soroban contract verified the real proof on testnet.",
+    "Soundness review: the client proves tiny inner credentials and verifies each locally with a cached VK before dispatch; it never asserts an aggregated proof it did not verify. The on-chain commitment is an immutable first-wins SHA-256 of the canonical ordered bundle; background aggregation must verify every inner proof again natively and fold only the exact committed bundle.",
+    "Trust model: the verifier contract has an immutable constructor VK and no admin; callers should pin its ID and check vk_bytes on-chain (exact match with fixture VK) before trusting proofs."
+  ]
+}
