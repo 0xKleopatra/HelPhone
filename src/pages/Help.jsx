@@ -1,11 +1,21 @@
-import {
-  useState,
-  useEffect,
-  useRef,
-  Fragment,
-  useCallback,
-  useReducer,
-} from "react";
+import styles from "./Help.module.css";
+import { cx } from "../styles/cssModules";
+import { sanitizeText, SanitizedHtml } from "../lib/htmlSanitizer";
+import { collapseResponderPins } from "../lib/responderPins";
+import { useState, useEffect, useRef, Fragment, useCallback } from "react";
+// ── Field ops (ISP-131 rugged/SOS, ISP-134 NFC staging, ISP-135 radio) ──
+import RadioSheet from "../components/field/RadioSheet";
+import StagingSheet from "../components/field/StagingSheet";
+import SosSheet from "../components/field/SosSheet";
+import { useRadioBridge } from "../hooks/useRadioBridge";
+import { useNfcCheckIn } from "../hooks/useNfcCheckIn";
+import { useHardwareSOS } from "../hooks/useHardwareSOS";
+import { useRuggedMode } from "../hooks/useRuggedMode";
+import { useFieldPowerManager } from "../hooks/useFieldPowerManager.js";
+import { useReducedMotion } from "../hooks/useReducedMotion.js";
+import { queueDepth, PRIO } from "../lib/field/offlineQueue";
+import { getTransport, transportBadge } from "../lib/field/transportEstimator";
+import { MSG } from "../lib/radio/protocol";
 import { Link } from "react-router-dom";
 import { StellarWalletsKit } from "@creit-tech/stellar-wallets-kit/sdk";
 import { KitEventType } from "@creit-tech/stellar-wallets-kit/types";
@@ -33,6 +43,18 @@ import {
   updateLocation,
   recordExpertVerification,
 } from "../lib/contract";
+import { EtaLabel, DegradedEtaNotice } from "../components/EtaLabel";
+import { isPredictiveEtaV2Enabled } from "../lib/featureFlags";
+import { rankByRealisticEta } from "../lib/etaEstimate";
+import { NetworkStatusIndicator } from "../components/NetworkStatusIndicator.jsx";
+import { ReplicaStaleBadge } from "../components/ReplicaStaleBadge.jsx";
+import OfflineRoutePanel from "../features/help/OfflineRoutePanel.jsx";
+import IncidentMapSyncPanel from "../features/help/IncidentMapSyncPanel.jsx";
+import { useReplicaLag } from "../hooks/useReplicaLag.js";
+import {
+  dispatchOverrideMessage,
+  requiresDispatchOverride,
+} from "../lib/replicaLag.js";
 import {
   buildLocationProofZone,
   generateLocationProof,
@@ -46,9 +68,42 @@ import {
   isWalletDisconnectError,
   newDispatchUuid,
   proofPatchFromRow,
+  withSubmissionIdentity,
 } from "../lib/submissionLifecycle";
 import { createCheckpointReconciler } from "../lib/checkpointReconciler";
 import { createOutboxStore } from "../lib/outbox";
+import {
+  processImage,
+  MAX_DIMENSION,
+  DEFAULT_QUALITY,
+} from "../lib/imageProcessor.ts";
+import {
+  restoreDraft,
+  startAutoSave,
+  clearDraft as clearCrashDraft,
+} from "../lib/crashRecovery.ts";
+import {
+  buildResponderKeyRecords,
+  encryptEmergencyPayload,
+  exportPrivateKeyJwk,
+  exportPublicKeyHex,
+  generateEncryptionKeyPair,
+  importPrivateKeyJwk,
+} from "../lib/crypto";
+import { redactProfile, jitterCoordinates } from "../lib/privacy.ts";
+import { api } from "../services/api";
+import {
+  DEFAULT_VIEWPORT_TRANSFORM,
+  buildViewportOverlays,
+  createOverlayRenderer,
+} from "../lib/offscreenCanvas.ts";
+import { useClusterer } from "../hooks/useClusterer.js";
+// ADR-008 clustering layer (kept alongside upstream's overlay pipeline).
+import ClusteredMapLayer from "../components/ClusteredMapLayer.jsx";
+import { useFeatureFlag } from "../lib/featureFlags.js";
+import { useElementSize } from "../hooks/useElementSize.js";
+// #897: BLE relay graceful fallback
+import { isBleGossipEnabled } from "../lib/bleRelay";
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN;
 
@@ -136,26 +191,60 @@ function CharMarker({
 
 function MapController({ center, zoom = 14 }) {
   const { current: map } = useMap();
+  const reduced = useReducedMotion();
   useEffect(() => {
     if (center && map)
-      map.flyTo({ center: [center[1], center[0]], zoom, duration: 1200 });
-  }, [center, zoom, map]);
+      map.flyTo({ center: [center[1], center[0]], zoom, duration: reduced ? 0 : 1200 });
+  }, [center, zoom, map, reduced]);
   return null;
 }
 
-function distance(a, b) {
+export function distance(a, b) {
+  if (
+    !Number.isFinite(a?.[0]) ||
+    !Number.isFinite(a?.[1]) ||
+    !Number.isFinite(b?.[0]) ||
+    !Number.isFinite(b?.[1])
+  ) {
+    return null;
+  }
   const R = 6371;
-  const dLat = ((b[0] - a[0]) * Math.PI) / 180;
-  const dLng = ((b[1] - a[1]) * Math.PI) / 180;
+  const DEG2RAD = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * DEG2RAD;
+  const dLng = (b[1] - a[1]) * DEG2RAD;
   const sinLat = Math.sin(dLat / 2);
   const sinLng = Math.sin(dLng / 2);
+
+  if (!Number.isFinite(sinLat) || !Number.isFinite(sinLng)) {
+    return null;
+  }
+
   const h =
     sinLat * sinLat +
     Math.cos((a[0] * Math.PI) / 180) *
       Math.cos((b[0] * Math.PI) / 180) *
       sinLng *
       sinLng;
-  return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+
+  if (!Number.isFinite(h)) {
+    return null;
+  }
+
+  const result = R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  return Number.isFinite(result) ? result : null;
+}
+
+export function buildRouteFeature(from, to) {
+  return {
+    type: "Feature",
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [from[1], from[0]],
+        [to[1], to[0]],
+      ],
+    },
+  };
 }
 
 function RouteLine({ id: routeId, from, to, color = "#7357FF" }) {
@@ -164,16 +253,7 @@ function RouteLine({ id: routeId, from, to, color = "#7357FF" }) {
     <Source
       id={id}
       type="geojson"
-      data={{
-        type: "Feature",
-        geometry: {
-          type: "LineString",
-          coordinates: [
-            [from[1], from[0]],
-            [to[1], to[0]],
-          ],
-        },
-      }}
+      data={buildRouteFeature(from, to)}
     >
       <Layer
         id={`${id}-line`}
@@ -189,44 +269,149 @@ function RouteLine({ id: routeId, from, to, color = "#7357FF" }) {
   );
 }
 
-function loadProfile() {
+export function loadProfile() {
   try {
-    return JSON.parse(localStorage.getItem("hp_profile") || "{}");
+    const parsed = JSON.parse(localStorage.getItem("hp_profile") || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed
+      : {};
   } catch {
     return {};
   }
 }
 
-const DEFAULT_CENTER = [20, 0];
+// ── End-to-end encrypted emergency details ──────────────────────────
+//
+// The contact number and medical notes are sealed on-device for the requester
+// plus every registered responder before anything is submitted. `createRequest`
+// refuses a plaintext payload, so there is no code path that can put a phone
+// number or a medical note in a ledger entry or in a relay store.
+//
+// See src/lib/crypto.ts for the envelope format and docs/security-architecture.md
+// for the threat model. The responder private key never leaves the browser.
+
+const RESPONDER_KEY_PREFIX = "hp_responder_e2ee_v1:";
+
+/** Load this wallet's responder key pair, minting and publishing one if needed. */
+async function loadOrCreateResponderKey(wallet) {
+  const storageKey = `${RESPONDER_KEY_PREFIX}${wallet}`;
+  const stored = sessionStorage.getItem(storageKey);
+  if (stored) {
+    try {
+      const parsed = JSON.parse(stored);
+      return {
+        publicKey: parsed.publicKey,
+        privateKey: await importPrivateKeyJwk(parsed.jwk),
+      };
+    } catch {
+      sessionStorage.removeItem(storageKey);
+    }
+  }
+  const pair = await generateEncryptionKeyPair();
+  const publicKey = await exportPublicKeyHex(pair.publicKey);
+  const jwk = await exportPrivateKeyJwk(pair.privateKey);
+  // sessionStorage, not localStorage: the private key is wiped when the tab
+  // closes. A production build should move this into the encrypted
+  // SecureStorage (src/lib/secureStorage.ts) to survive restarts.
+  sessionStorage.setItem(storageKey, JSON.stringify({ jwk, publicKey }));
+  // Publishing is best-effort: failing to register only costs dispatch offers.
+  api.registerDispatchKey(wallet, publicKey).catch(() => {});
+  return { publicKey, privateKey: pair.privateKey };
+}
+
+/**
+ * Build the plaintext payload and the recipient key list for a submission.
+ * Returns the envelope already sealed against a fresh submission id, plus the
+ * inputs needed to re-seal against the on-chain request id once it is known.
+ */
+async function sealRequestPayload({ requester, profile }) {
+  const payload = {
+    contact: (profile?.contact || "").trim(),
+    medicalNotes: (profile?.notes || profile?.medicalNotes || "").trim(),
+    nickname: (profile?.nickname || "").trim(),
+  };
+  // An entirely empty payload is not worth a transaction; seal a marker so the
+  // contract's "payload required" rule is satisfied without leaking anything.
+  if (!payload.contact && !payload.medicalNotes && !payload.nickname) {
+    payload.medicalNotes = "No details supplied.";
+  }
+
+  const own = await loadOrCreateResponderKey(requester);
+  const registry = await api.getDispatchRecipientKeys();
+  const registered = registry.success && Array.isArray(registry.keys) ? registry.keys : [];
+
+  // Always include the requester so they can re-read what they submitted.
+  const recipients = await buildResponderKeyRecords([
+    { wallet: requester, publicKey: own.publicKey },
+    ...registered.map((k) => ({ wallet: k.wallet, publicKey: k.publicKey })),
+  ]);
+  const recipientKeys = recipients.map((r) => r.publicKey);
+
+  // The on-chain request id is assigned by the contract, so it cannot be part
+  // of the pre-signature binding. Use a client-generated submission id instead
+  // and record it in the envelope (tamper-evident, not secret).
+  const submissionId = newSubmissionId();
+  const envelope = await encryptEmergencyPayload(payload, recipientKeys, submissionId);
+  return { envelope, payload, recipientKeys, submissionId };
+}
+
+/** Unpredictable, collision-resistant id used as the payload's binding context. */
+function newSubmissionId() {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  if (c && typeof c.getRandomValues === "function") {
+    const bytes = c.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `sub-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+export const DEFAULT_CENTER = Object.freeze([20, 0]);
 
 const MY_REQUESTS_KEY = "hp_my_requests";
 
-function loadMyRequestIds() {
+export function loadMyRequestIds() {
   try {
-    return JSON.parse(localStorage.getItem(MY_REQUESTS_KEY) || "[]");
+    const parsed = JSON.parse(localStorage.getItem(MY_REQUESTS_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id) => Number.isFinite(id));
   } catch {
     return [];
   }
 }
 
-function saveMyRequestId(id) {
+export function saveMyRequestId(id) {
+  if (!Number.isFinite(id)) return;
   const ids = loadMyRequestIds();
   if (!ids.includes(id)) {
     ids.unshift(id);
-    localStorage.setItem(MY_REQUESTS_KEY, JSON.stringify(ids.slice(0, 20)));
+    try {
+      localStorage.setItem(MY_REQUESTS_KEY, JSON.stringify(ids.slice(0, 20)));
+    } catch {
+      // Storage may be disabled (private mode); the in-memory list still works.
+    }
   }
 }
 
-function anonymizeLocation(location) {
-  if (!location) return location;
-  return [
-    Math.round(location[0] * 100) / 100,
-    Math.round(location[1] * 100) / 100,
-  ];
+export function anonymizeLocation(location, step = 0) {
+  if (
+    !Array.isArray(location) ||
+    !Number.isFinite(location[0]) ||
+    !Number.isFinite(location[1])
+  ) {
+    throw new Error("Unable to read your location. Try again.");
+  }
+  // Progressive disclosure ladder: 0=~3km fuzzy, 1=~1km coarse, 2=exact.
+  if (step >= 2) return [location[0], location[1]];
+  const decimals = step === 1 ? 2 : 1; // 2 decimals ~1km, 1 decimal ~11km/3km-ish coarse cell
+  const factor = 10 ** decimals;
+  return [Math.round(location[0] * factor) / factor, Math.round(location[1] * factor) / factor];
 }
 
-function privateRequestLabel(id) {
-  return `Private request #${id || "pending"}`;
+export function privateRequestLabel(id) {
+  const safeId =
+    typeof id === "string" || typeof id === "number" ? id : "pending";
+  return `Private request #${safeId || "pending"}`;
 }
 
 // Only finalized transactions with a ledger confirmation get an explorer URL.
@@ -536,7 +721,26 @@ function Step({ n, title, subtitle, done, active, children }) {
   );
 }
 
-function HelpOnboardingModal({ open, onClose, onConnectWallet }) {
+export const HELP_ONBOARDING_STEPS = [
+  {
+    label: "Request",
+    title: "Help when you need it",
+    body: "HelPhone connects you with people nearby when you're in an emergency. You can request help or offer help to others. Everything runs on Stellar — fast, public, and verifiable.",
+  },
+  {
+    label: "Receipt",
+    title: "Your action goes on-chain first",
+    body: "When you request or offer help, Stellar confirms it in seconds. That creates a public transaction hash — your receipt.",
+  },
+  {
+    label: "Wallet",
+    title: "Connect your preferred wallet",
+    body: "Your Stellar wallet only signs transactions — it's not a tracking tool. Connect to request help, offer help, or verify your identity on the network.",
+    isLast: true,
+  },
+];
+
+export function HelpOnboardingModal({ open, onClose, onConnectWallet }) {
   const [step, setStep] = useState(0);
   useEffect(() => {
     if (open) setStep(0);
@@ -544,27 +748,8 @@ function HelpOnboardingModal({ open, onClose, onConnectWallet }) {
 
   if (!open) return null;
 
-  const totalSteps = 3;
-
-  const steps = [
-    {
-      label: "Request",
-      title: "Help when you need it",
-      body: "HelPhone connects you with people nearby when you're in an emergency. You can request help or offer help to others. Everything runs on Stellar — fast, public, and verifiable.",
-    },
-    {
-      label: "Receipt",
-      title: "Your action goes on-chain first",
-      body: "When you request or offer help, Stellar confirms it in seconds. That creates a public transaction hash — your receipt.",
-    },
-    {
-      label: "Wallet",
-      title: "Connect your preferred wallet",
-      body: "Your Stellar wallet only signs transactions — it's not a tracking tool. Connect to request help, offer help, or verify your identity on the network.",
-      isLast: true,
-    },
-  ];
-
+  const totalSteps = HELP_ONBOARDING_STEPS.length;
+  const steps = HELP_ONBOARDING_STEPS;
   const current = steps[step];
 
   async function handleLastAction() {
@@ -765,11 +950,13 @@ function TrackingScreen({
   requesterLng,
   requesterChar,
   etaSeconds,
+  mapboxFailed = false,
   isArrived,
   isResponderView,
   isMarkingArrived,
   onMarkArrived,
   onResolve,
+  overlayActive = false,
 }) {
   const dist =
     requesterLat != null && responderLat != null
@@ -789,7 +976,7 @@ function TrackingScreen({
           lat={responderLat}
           lng={responderLng}
         >
-          {!isArrived && (
+          {!isArrived && !overlayActive && (
             <div
               style={{
                 position: "absolute",
@@ -854,7 +1041,7 @@ function TrackingScreen({
                 height: "8px",
                 borderRadius: "50%",
                 background: isArrived ? "#3F8487" : "#7357FF",
-                animation: isArrived
+                animation: isArrived || motionReduced
                   ? "none"
                   : "mdblink 1.4s steps(1) infinite",
               }}
@@ -952,7 +1139,9 @@ function TrackingScreen({
                 ETA
               </div>
               <div style={{ fontSize: "11px", color: "#F4ECDC" }}>
-                {isArrived ? "Arrived" : etaMin != null ? `${etaMin} min` : "—"}
+                {isArrived ? "Arrived" : etaMin != null ? (
+                  <EtaLabel etaSeconds={etaSeconds} degraded={!etaSeconds || mapboxFailed} />
+                ) : "—"}
               </div>
             </div>
             <div
@@ -983,6 +1172,8 @@ function TrackingScreen({
               </div>
             </div>
           </div>
+
+          <DegradedEtaNotice etaSeconds={etaSeconds} degraded={!etaSeconds || mapboxFailed} />
 
           <div style={{ display: "flex", gap: "8px" }}>
             {isResponderView && !isArrived && (
@@ -1180,13 +1371,10 @@ const ET_ICONS = {
 };
 
 // ── ZK state reducer ─────────────────────────────────────────────────────────
-// Declared outside the component so the function reference is stable across
-// renders and React can use it without re-creating the reducer identity.
 
-/** Maximum number of log lines kept in the ring-buffer. */
 export const LOG_RING_SIZE = 6;
+export const LOG_MAX_MSG_LENGTH = 200;
 
-/** Immutable initial state — also used as the reset target. */
 export const ZK_INITIAL = Object.freeze({
   status: "idle",
   logs: [],
@@ -1194,39 +1382,13 @@ export const ZK_INITIAL = Object.freeze({
   error: "",
 });
 
-/**
- * Pure reducer for all ZK proof state.
- *
- * Actions:
- *   { type: "RESET" }
- *     → atomically clears all four fields in one React state transition.
- *       Prevents the buffer-overflow window that existed when four separate
- *       setState calls were issued from an async context.
- *
- *   { type: "SET_STATUS", payload: string }
- *   { type: "SET_ERROR",  payload: string }
- *   { type: "SET_PROOF",  payload: object|null }
- *     → targeted single-field updates used by buildPrivacyProof /
- *       recordZkCheckpoint after the reset boundary has been established.
- *
- *   { type: "PUSH_LOG", payload: string }
- *     → ring-buffer append with consecutive-duplicate guard.
- *       The ring is always capped at LOG_RING_SIZE entries so the render
- *       loop iterates over a bounded list regardless of how many onLog
- *       callbacks an in-flight WASM worker fires.
- *
- *   { type: "PATCH_PROOF", payload: object }
- *     → shallow-merges fields into the existing proof object (used when
- *       txHash / recordTxHash arrive after the proof is already set).
- */
 export function zkReducer(state, action) {
   switch (action.type) {
     case "RESET":
-      // Single atomic transition — no intermediate render between fields
       return { ...ZK_INITIAL, logs: [] };
 
     case "SET_STATUS":
-      if (state.status === action.payload) return state; // bail-out, no render
+      if (state.status === action.payload) return state;
       return { ...state, status: action.payload };
 
     case "SET_ERROR":
@@ -1249,11 +1411,13 @@ export function zkReducer(state, action) {
       return { ...state, proof: { ...state.proof, ...action.payload } };
 
     case "PUSH_LOG": {
-      const msg = action.payload;
+      const raw = String(action.payload ?? "");
+      const msg =
+        raw.length > LOG_MAX_MSG_LENGTH
+          ? raw.slice(0, LOG_MAX_MSG_LENGTH) + "…"
+          : raw;
       const prev = state.logs;
-      // Consecutive-duplicate guard — identical adjacent messages are dropped
       if (prev.length > 0 && prev[prev.length - 1] === msg) return state;
-      // Ring-buffer cap — oldest entry evicted once limit is reached
       const next =
         prev.length < LOG_RING_SIZE
           ? [...prev, msg]
@@ -1266,30 +1430,9 @@ export function zkReducer(state, action) {
   }
 }
 
-// ── Wallet connection helpers ─────────────────────────────────────────────────
-// Declared outside the component so they carry no closure over component state
-// and can be imported directly by tests without mounting React.
-
-/**
- * Stellar G-address structural validator.
- *
- * A valid Stellar public key (G-address) is:
- *   - exactly 56 characters
- *   - starts with the letter G
- *   - consists only of base-32 alphabet characters (A-Z, 2-7)
- *
- * Validating before storing prevents a compromised or misbehaving wallet
- * extension from injecting an arbitrary string into state and propagating it
- * into contract calls and ZK proof `recipientAddress` fields.
- *
- * Returns the trimmed address if valid, or an empty string otherwise.
- * Intentionally returns "" rather than throwing so callers treat an invalid
- * address the same as a cancelled / empty connection — no special error path.
- */
 export function sanitizeWalletAddress(raw) {
   if (typeof raw !== "string") return "";
   const addr = raw.trim();
-  // Stellar public key: 56-char base-32 string beginning with G
   if (!/^G[A-Z2-7]{55}$/.test(addr)) return "";
   return addr;
 }
@@ -1332,7 +1475,186 @@ export function pendingCheckpointAction(proof) {
   return null;
 }
 
+export function computeStep3Done(profile) {
+  if (!profile) return true;
+  return Boolean(profile.nickname || profile.contact || true);
+}
+
+export function computeUserCharacter(selectedChar, profile) {
+  if (selectedChar) return selectedChar;
+  const nickname = profile?.nickname || "me";
+  return pickChar("default", nickname);
+}
+
+const PHONE_REGEX = /^\+?[1-9]\d{1,14}$/;
+const TELEGRAM_REGEX = /^@[A-Za-z0-9_]{5,32}$/;
+const CONTACT_ALLOWLIST = [PHONE_REGEX, TELEGRAM_REGEX];
+
+export function validateContact(value) {
+  const trimmed = (value || "").trim();
+  if (!trimmed) return { valid: true, error: "" };
+  if (trimmed.length > 40) return { valid: false, error: "Contact is too long (max 40 characters)." };
+  const passesAny = CONTACT_ALLOWLIST.some((re) => re.test(trimmed));
+  if (!passesAny) {
+    return {
+      valid: false,
+      error: "Use a phone number (+1234567890) or Telegram handle (@username).",
+    };
+  }
+  return { valid: true, error: "" };
+}
+
+export const STATUS_CONFIG = {
+  Pending: {
+    label: "WAITING FOR RESPONDER",
+    color: "#a2a586",
+    bg: "rgba(162,165,134,0.12)",
+    msg: "Your pin is live. Waiting for someone nearby.",
+  },
+  Enroute: {
+    label: "RESPONDER ON THE WAY",
+    color: "#7357FF",
+    bg: "rgba(115,87,255,0.12)",
+    msg: "Stay where you are. Help is coming.",
+  },
+  Resolved: {
+    label: "RESOLVED",
+    color: "#3F8487",
+    bg: "rgba(63,132,135,0.12)",
+    msg: "This request has been resolved.",
+  },
+  Cancelled: {
+    label: "CANCELLED",
+    color: "#a2a586",
+    bg: "rgba(162,165,134,0.12)",
+    msg: "Request cancelled.",
+  },
+};
+
+export const DEFAULT_STATUS_INFO = {
+  label: "UNKNOWN STATUS",
+  color: "#a2a586",
+  bg: "rgba(162,165,134,0.12)",
+  msg: "Status is currently unavailable.",
+};
+
+export function getStatusConfig(requestStatus) {
+  if (typeof requestStatus !== "string") return DEFAULT_STATUS_INFO;
+  return STATUS_CONFIG[requestStatus] || DEFAULT_STATUS_INFO;
+}
+
+export function checkIsGetMode(mode) {
+  if (typeof mode !== "string") return false;
+  return mode.trim().toLowerCase() === "get";
+}
+
+export function getAccentColor(isGetMode) {
+  return isGetMode ? "#FF7A6B" : "#7357FF";
+}
+
+export function createDebouncedSetter(setter, delay = 100) {
+  let latest = "";
+  let timer = null;
+
+  const debouncedSet = (value) => {
+    latest = value;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      setter(latest);
+    }, delay);
+  };
+
+  const flush = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+      setter(latest);
+    }
+  };
+
+  const cancel = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  return { debouncedSet, flush, cancel };
+}
+
+export function computeWalletStatus(address) {
+  const hasAddress = address !== "";
+  const isValid = sanitizeWalletAddress(address) !== "";
+  const isConnected = hasAddress && isValid;
+  const displayAddress = isConnected
+    ? `${address.slice(0, 8)}...${address.slice(-6)}`
+    : "";
+  return { isConnected, displayAddress };
+}
+
+export function cancellationToken() {
+  let cancelled = false;
+
+  function check() {
+    return !cancelled;
+  }
+
+  return {
+    get active() {
+      return check();
+    },
+    cancel() {
+      cancelled = true;
+    },
+    async wrap(promise) {
+      if (cancelled) {
+        promise.catch(() => {});
+        return undefined;
+      }
+      try {
+        const result = await promise;
+        if (cancelled) return undefined;
+        return result;
+      } catch (err) {
+        if (cancelled) return undefined;
+        throw err;
+      }
+    },
+  };
+}
+
+const RETRY_CLS = "hp-mobile-open";
+const RETRY_ID = "helphone-help-sidebar";
+const dlq = Object.create(null);
+
+export function safeToggleClass(
+  element,
+  isOpen,
+  id = RETRY_ID,
+  cls = RETRY_CLS,
+) {
+  if (element) {
+    element.classList.toggle(cls, isOpen);
+    delete dlq[id];
+    return true;
+  }
+
+  if (!dlq[id]) {
+    const raf = requestAnimationFrame(() => {
+      delete dlq[id];
+      const el = document.getElementById(id);
+      if (el) {
+        el.classList.toggle(cls, isOpen);
+      }
+    });
+    dlq[id] = raf;
+  }
+  return false;
+}
+
 export default function Help() {
+  const replicaLagMs = useReplicaLag();
   const [mode, setMode] = useState("get");
 
   const [profile, setProfile] = useState(() => {
@@ -1361,6 +1683,11 @@ export default function Help() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [responders, setResponders] = useState([]);
+  const [mapboxFailed, setMapboxFailed] = useState(false);
+  const locationRef = useRef(location);
+  locationRef.current = location;
+  const mapboxFailedRef = useRef(mapboxFailed);
+  mapboxFailedRef.current = mapboxFailed;
   const [popupMarker, setPopupMarker] = useState(null);
   const [selectedChar, setSelectedChar] = useState(null);
   const [mapStyleIndex, setMapStyleIndex] = useState(0);
@@ -1371,7 +1698,17 @@ export default function Help() {
   const [myRequestsLoading, setMyRequestsLoading] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(null);
 
-  const [openRequests, setOpenRequests] = useState(new Map());
+  const [openRequests, setOpenRequests] = useState([]);
+  // ADR-008: the canary renders clustered markers only; raw pins stay on the
+  // default path. The cluster grid follows the settled Mapbox view state.
+  const mapClusteringEnabled = useFeatureFlag("canary_map_clustering");
+  const mapContainerRef = useRef(null);
+  const mapSize = useElementSize(mapContainerRef);
+  const [mapViewState, setMapViewState] = useState({
+    longitude: DEFAULT_CENTER[1],
+    latitude: DEFAULT_CENTER[0],
+    zoom: 2,
+  });
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [offerSubmitting, setOfferSubmitting] = useState(false);
   const [lastOfferReceipt, setLastOfferReceipt] = useState(null);
@@ -1381,25 +1718,210 @@ export default function Help() {
   const [arrivalSubmitting, setArrivalSubmitting] = useState(false);
   const [arrivalThanksOpen, setArrivalThanksOpen] = useState(false);
   const [requesterLocation, setRequesterLocation] = useState(null);
-  // ── ZK state — single reducer for atomic resets ───────────────────────────
-  // All four ZK fields are managed together so that resetZkCheckpoint()
-  // dispatches ONE action → ONE state transition → ONE scheduled render.
-  // Issuing four separate setState calls from an async context (handleSubmit /
-  // handleOffer) allows in-flight onLog callbacks to append to a partially-reset
-  // buffer between renders, which causes stale log entries that the ring-buffer
-  // deduplicator then silently drops, ultimately losing the first log line of
-  // the new proof session and surfacing as a dropped emergency request UI state.
-  const [zkState, dispatchZk] = useReducer(zkReducer, ZK_INITIAL);
-  // Destructured aliases — downstream code uses these names directly so no
-  // further renaming is needed across the 20+ call sites in the component.
-  const zkStatus = zkState.status;
-  const zkLogs = zkState.logs;
-  const zkProof = zkState.proof;
-  const zkError = zkState.error;
+  const [zkStatus, setZkStatus] = useState("idle");
+  const [zkLogs, setZkLogs] = useState([]);
+  const [zkProof, setZkProof] = useState(null);
+  const [zkError, setZkError] = useState("");
+  const [disclosureStep, setDisclosureStep] = useState(0); // 0=fuzzy(3km),1=coarse(1km),2=exact
+  const [mapViewport, setMapViewport] = useState(DEFAULT_VIEWPORT_TRANSFORM);
+  const [overlayMountKey, setOverlayMountKey] = useState(0);
+  const [overlayForceMain, setOverlayForceMain] = useState(false);
+  const overlayCanvasRef = useRef(null);
+  const overlayRendererRef = useRef(null);
+  const overlayRendererCanvasRef = useRef(null);
+
+  const clusterPoints = [
+    ...(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
+      ? [
+          {
+            id: "self",
+            lat: location[0],
+            lng: location[1],
+            kind: mode === "get" ? "pending" : "responder",
+          },
+        ]
+      : []),
+    // #922: one pin per responder DID, not per contract slot.
+    ...collapseResponderPins(responders, { arrived: responderArrived }).map((pin) => ({
+      id: pin.id,
+      lat: pin.lat,
+      lng: pin.lng,
+      kind: pin.kind,
+    })),
+    ...openRequests
+      .filter((req) => req && Number.isFinite(req.lat) && Number.isFinite(req.lng))
+      .map((req) => ({
+        id: `req-${req.id}`,
+        lat: req.lat,
+        lng: req.lng,
+        kind: "pending",
+      })),
+  ];
+
+  const { clusters: mapClusters } = useClusterer(
+    clusterPoints,
+    mapViewport.zoom ?? 2,
+    mapViewport.bounds ?? DEFAULT_VIEWPORT_TRANSFORM.bounds,
+    {
+      scale: mapViewport.scale,
+      offsetX: mapViewport.offsetX,
+      offsetY: mapViewport.offsetY,
+    },
+  );
+
+  const helpOverlays = buildViewportOverlays({
+    points: clusterPoints,
+    clusters: mapClusters,
+    size: { width: 1140, height: 540 },
+    transform: mapViewport,
+  });
+  const hasHelpOverlays = helpOverlays.length > 0;
+
+  useEffect(() => {
+    const canvas = overlayCanvasRef.current;
+    if (!hasHelpOverlays || !canvas) return undefined;
+    let renderer = overlayRendererRef.current;
+    if (overlayRendererCanvasRef.current !== canvas) {
+      if (renderer) renderer.destroy();
+      overlayRendererRef.current = null;
+      overlayRendererCanvasRef.current = null;
+      try {
+        renderer = createOverlayRenderer(canvas, {
+          width: 1140,
+          height: 540,
+          dpr: Math.min((typeof window !== "undefined" && window.devicePixelRatio) || 1, 2),
+          forceMainThread: overlayForceMain,
+          onError: () => {
+            setOverlayForceMain(true);
+            setOverlayMountKey((k) => k + 1);
+          },
+        });
+      } catch {
+        if (!overlayForceMain) {
+          setOverlayForceMain(true);
+          setOverlayMountKey((k) => k + 1);
+        }
+        return undefined;
+      }
+      overlayRendererRef.current = renderer;
+      overlayRendererCanvasRef.current = canvas;
+    }
+    return () => {
+      if (overlayRendererRef.current === renderer && renderer) {
+        renderer.destroy();
+        overlayRendererRef.current = null;
+        overlayRendererCanvasRef.current = null;
+      }
+    };
+  }, [hasHelpOverlays, overlayMountKey, overlayForceMain]);
+
+  useEffect(() => {
+    overlayRendererRef.current?.setOverlays(helpOverlays);
+    overlayRendererRef.current?.setViewport?.(mapViewport);
+  }, [helpOverlays, mapViewport, overlayMountKey, overlayForceMain]);
 
   const [walletAddress, setWalletAddress] = useState("");
   const activeWalletAddress = walletAddress;
   const isWalletConnected = !!activeWalletAddress;
+
+  // ── Field ops state (ISP-131/134/135) ─────────────────────────────────────
+  const [showRadioSheet, setShowRadioSheet] = useState(false);
+  const [showStagingSheet, setShowStagingSheet] = useState(false);
+  const [showSosSheet, setShowSosSheet] = useState(false);
+  const [sosDispatchedAt, setSosDispatchedAt] = useState(null);
+  const [online, setOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
+  const rugged = useRuggedMode();
+  const radio = useRadioBridge();
+  const nfc = useNfcCheckIn({ responderId: activeWalletAddress || "anonymous" });
+
+  // ── Reduced-motion gate (#1102) ───────────────────────────────────────────
+  // Exposes the user override so the field-tools card can offer a toggle.
+  const {
+    reduced: motionReduced,
+    override: motionOverride,
+    setOverride: setMotionOverride,
+  } = useReducedMotion({ exposeOverride: true });
+
+  // ── Field Power Manager (#1105) ───────────────────────────────────────────
+  // Active when the responder has accepted an incident (lastOfferReceipt is set).
+  // We read requesterLocation lazily via a ref to avoid a dependency loop —
+  // requesterLocation is only stable after acceptRequest resolves.
+  const requesterLocationRef = useRef(null);
+  const fieldPower = useFieldPowerManager({
+    active: !!lastOfferReceipt,
+    // No shelter geofence in field mode — pass null so useGeofencing skips
+    // the polygon watch; distance-to-incident drives the tier instead.
+    shelterId: null,
+    incidentLat: requesterLocationRef.current?.[0] ?? null,
+    incidentLng: requesterLocationRef.current?.[1] ?? null,
+    velocityMps: 0, // updated below via GPS fix when available
+    deviceTempCelsius: null, // browser DeviceTemperature API not yet standard
+    onTelemetry: (event) => {
+      // Fire-and-forget; failures are non-critical for field operation.
+      api.post("/api/field/telemetry", event).catch(() => {});
+    },
+  });
+
+  // Keep the ref in sync so fieldPower re-renders pick up the latest location.
+  useEffect(() => {
+    requesterLocationRef.current = requesterLocation;
+  }, [requesterLocation]);
+
+  useEffect(() => {
+    const handleOnline = () => setOnline(true);
+    const handleOffline = () => setOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  // Pocket-press gate: auto-dispatch only inside an active incident geofence;
+  // anywhere else the hardware key routes through the confirm sheet.
+  const canSosAutoDispatch = useCallback(() => {
+    if (!location || !Number.isFinite(location[0])) return false;
+    return openRequests.some(
+      (r) =>
+        r &&
+        Number.isFinite(r.lat) &&
+        Number.isFinite(r.lng) &&
+        distance(location, [r.lat, r.lng]) <= 0.5,
+    );
+  }, [location, openRequests]);
+
+  const handleSosCommit = useCallback(
+    ({ idempotencyKey }) => {
+      setMode("get");
+      setEmergencyType((prev) => prev || "fallen");
+      setSosDispatchedAt(Date.now());
+      radio.send(
+        {
+          type: "fallen",
+          severity: 3,
+          id: String(idempotencyKey || "").slice(-8),
+          ts: Date.now(),
+          lat: location?.[0],
+          lng: location?.[1],
+        },
+        { type: MSG.SOS, prio: PRIO.SOS },
+      );
+    },
+    [radio, location],
+  );
+
+  const sos = useHardwareSOS({
+    canAutoDispatch: canSosAutoDispatch,
+    onCommit: handleSosCommit,
+    onNeedsConfirm: () => setShowSosSheet(true),
+    // Coordinates are not stored in the offline queue (PII redaction), so the
+    // drain reads the device's current fix when it sends.
+    getLocation: () => (location ? { lat: location[0], lng: location[1] } : null),
+  });
+
   const styleSelectorRef = useRef(null);
   const profileRef = useRef(null);
   const sidebarRef = useRef(null);
@@ -1418,6 +1940,40 @@ export default function Help() {
   const activeWalletAddressRef = useRef("");
   activeWalletAddressRef.current = activeWalletAddress;
 
+  // Adapter used by the checkpoint helper module while this page continues
+  // to use the upstream useState contract for its wider field-flow state.
+  const dispatchZk = useCallback((action) => {
+    switch (action.type) {
+      case "RESET":
+        setZkStatus("idle");
+        setZkLogs([]);
+        setZkProof(null);
+        setZkError("");
+        break;
+      case "SET_STATUS":
+        setZkStatus(action.payload);
+        break;
+      case "SET_ERROR":
+        setZkError(action.payload);
+        break;
+      case "SET_PROOF":
+        setZkProof(action.payload);
+        break;
+      case "PATCH_PROOF":
+        setZkProof((previous) => {
+          if (!previous) return previous;
+          if (action.matchDispatchUuid && previous.dispatchUuid !== action.matchDispatchUuid) return previous;
+          return { ...previous, ...action.payload };
+        });
+        break;
+      case "PUSH_LOG":
+        pushZkLog(action.payload);
+        break;
+      default:
+        break;
+    }
+  }, []);
+
   // Background reconciliation writes into the proof panel only when the row
   // belongs to the proof currently on screen.
   useEffect(() => {
@@ -1431,7 +1987,7 @@ export default function Help() {
           : {
               requestId: row.retryContext.requestId,
               label: privateRequestLabel(row.retryContext.requestId),
-              emergencyType: openRequestsRef.current.get(Number(row.retryContext.requestId))?.emergency_type || "Emergency",
+              emergencyType: openRequestsRef.current.find((request) => Number(request.id) === Number(row.retryContext.requestId))?.emergency_type || "Emergency",
               txHash: row.confirmedHash || "",
               txConfirmed: row.ledger != null,
               txLedger: row.ledger ?? null,
@@ -1533,6 +2089,45 @@ export default function Help() {
       if (hasWindow) window.removeEventListener("online", reconcilePending);
     };
   }, [checkpointReconciler]);
+  // ── Crash Recovery: IndexedDB draft restore & auto-save ───────────────────
+  const [draftBanner, setDraftBanner] = useState(
+    /** @type {'idle'|'found'|'dismissed'} */ ("idle"),
+  );
+
+  // On mount: check for a saved draft and rehydrate form state
+  useEffect(() => {
+    let cancelled = false;
+    restoreDraft()
+      .then((draft) => {
+        if (cancelled || !draft) return;
+        if (draft.emergencyType) setEmergencyType(draft.emergencyType);
+        if (draft.nickname || draft.contact) {
+          setProfile((prev) => ({
+            nickname: draft.nickname || prev.nickname,
+            contact: draft.contact || prev.contact,
+          }));
+        }
+        if (draft.location) setLocation(draft.location);
+        if (draft.searchQuery) setSearchQuery(draft.searchQuery);
+        setDraftBanner("found");
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []); // mount-only — intentionally empty dep array (restoreDraft runs once)
+
+  // Auto-save form state to IndexedDB every 2s while filling the request form
+  useEffect(() => {
+    const stop = startAutoSave(() => ({
+      emergencyType: emergencyType ?? null,
+      nickname: profile.nickname,
+      contact: profile.contact,
+      location: location ?? null,
+      searchQuery,
+    }));
+    return stop;
+  }, [emergencyType, profile, location, searchQuery]);
 
   useEffect(() => {
     if (!location?.[0] || !location?.[1]) return;
@@ -1545,8 +2140,8 @@ export default function Help() {
 
     async function syncWallet() {
       try {
-        const { address: raw } = await StellarWalletsKit.getAddress();
-        if (mounted) setWalletAddress(sanitizeWalletAddress(raw));
+        const { address } = await StellarWalletsKit.getAddress();
+        if (mounted) setWalletAddress(address || "");
       } catch {
         if (mounted) setWalletAddress("");
       }
@@ -1555,7 +2150,7 @@ export default function Help() {
     syncWallet();
     offState = StellarWalletsKit.on(KitEventType.STATE_UPDATED, (event) => {
       if (!mounted) return;
-      setWalletAddress(sanitizeWalletAddress(event?.payload?.address));
+      setWalletAddress(event?.payload?.address || "");
     });
     offDisconnect = StellarWalletsKit.on(KitEventType.DISCONNECT, () => {
       if (mounted) setWalletAddress("");
@@ -1575,14 +2170,6 @@ export default function Help() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!sidebarRef.current) return;
-    if (showMobileForm) {
-      sidebarRef.current.classList.add("hp-mobile-open");
-    } else {
-      sidebarRef.current.classList.remove("hp-mobile-open");
-    }
-  }, [showMobileForm]);
 
   useEffect(() => {
     if (!styleOpen) return;
@@ -1677,14 +2264,18 @@ export default function Help() {
           ),
         ).then((results) => results.filter(Boolean));
         if (mounted) {
-          const map = new Map(requests.map((req) => [Number(req.id), req]));
-          setOpenRequests(map);
+          setOpenRequests(requests);
           setSelectedRequest((current) => {
             if (!current) return current;
-            return map.get(Number(current.id)) || null;
+            return (
+              requests.find((req) => Number(req.id) === Number(current.id)) ||
+              null
+            );
           });
         }
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
       loading = false;
     }
 
@@ -1720,57 +2311,22 @@ export default function Help() {
     );
   }
 
-  /**
-   * Open the wallet auth modal and return the connected address.
-   *
-   * Hardening applied:
-   *
-   * 1. Re-entrant gate (walletConnectionInFlight ref)
-   *    Only one auth modal may be open at a time.  A second call while the
-   *    first is still awaiting user interaction returns "" immediately without
-   *    opening a second modal.  This prevents two concurrent callers (e.g. the
-   *    mode-toggle button and handleSubmit) from both calling authModal(),
-   *    where the slower one would broadcast a stale or mismatched address.
-   *
-   * 2. Address validation (sanitizeWalletAddress)
-   *    The raw value from authModal() is passed through the structural
-   *    validator before it touches state.  A wallet extension returning a
-   *    non-G-address string (malformed, injected, or a dev-mode dummy) is
-   *    silently rejected — the function returns "" and setWalletAddress is
-   *    never called, so no stale value propagates into contract calls or ZK
-   *    proof recipientAddress fields.
-   *
-   * 3. Side-channel elimination
-   *    The catch block no longer logs err.message.  Some wallet-kit
-   *    implementations embed partial signing-key context, session tokens, or
-   *    WalletConnect handshake data in rejection error messages.  Logging
-   *    these with console.warn exposes them to any browser extension or
-   *    injected script that monkeypatches the console.  Errors are now
-   *    swallowed silently; only the boolean "cancelled / failed" signal
-   *    matters to callers (both paths return "").
-   */
   async function promptWalletConnection() {
-    // Re-entrant gate — return immediately if a modal is already open
-    if (walletConnectionInFlight.current) return "";
-    walletConnectionInFlight.current = true;
     try {
-      // Defer to the next macrotask so the triggering click handler returns
-      // before the wallet-kit UI mounts (fixes Safari / Firefox timing).
+      // Defer opening the modal to the next macrotask so the click handler
+      // that triggered this returns immediately instead of holding the main
+      // thread while the wallet-kit UI mounts (source of the inconsistent
+      // cross-browser behavior, worst on Safari/Firefox).
       await new Promise((resolve) => setTimeout(resolve, 0));
-      const { address: raw } = await StellarWalletsKit.authModal();
-      // Validate address structure before storing — rejects malformed /
-      // injected values from misbehaving wallet extensions
-      const address = sanitizeWalletAddress(raw);
+      const { address } = await StellarWalletsKit.authModal();
       if (address) {
         setWalletAddress(address);
         return address;
       }
-    } catch {
-      // Intentionally silent: error messages from wallet-kit rejections can
-      // contain cryptographic session material (side-channel risk).
-      // Callers treat "" as "not connected" — no distinct error path needed.
-    } finally {
-      walletConnectionInFlight.current = false;
+    } catch (err) {
+      if (err?.message) {
+        console.warn("Wallet connection cancelled or failed:", err.message);
+      }
     }
     return "";
   }
@@ -1850,95 +2406,33 @@ export default function Help() {
     );
   }
 
-  /**
-   * Append a diagnostic line to the ZK log ring-buffer.
-   *
-   * Type-safe entry point for all ZK log messages. Accepts any value that
-   * callers (including external WASM/worker callbacks via `onLog`) might
-   * produce and coerces it to a non-empty string before touching state.
-   *
-   * Coercion rules (applied in order):
-   *   null / undefined      → silently dropped  (no-op)
-   *   Error instance        → err.message, falling back to err.toString()
-   *   object / array        → JSON.stringify, falling back to String()
-   *   number / boolean      → String()
-   *   empty string / blanks → silently dropped  (no-op)
-   *
-  /**
-   * Append a diagnostic line to the ZK log ring-buffer.
-   *
-   * Delegates to the reducer's PUSH_LOG action which enforces the ring-buffer
-   * cap and consecutive-duplicate guard atomically inside the reducer, keeping
-   * all buffer-overflow protection in one auditable place.
-   *
-   * Type coercion rules (applied before dispatch):
-   *   null / undefined      → silently dropped  (no-op)
-   *   Error instance        → err.message, falling back to err.toString()
-   *   object / array        → JSON.stringify, falling back to String()
-   *   number / boolean      → String()
-   *   empty string / blanks → silently dropped  (no-op)
-   */
   function pushZkLog(message) {
-    let safe;
-    if (message === null || message === undefined) return;
-    if (message instanceof Error) {
-      safe = message.message || message.toString();
-    } else if (typeof message === "object") {
-      try {
-        safe = JSON.stringify(message);
-      } catch {
-        safe = String(message);
-      }
-    } else {
-      safe = String(message);
-    }
-    safe = safe.trim();
-    if (!safe) return;
-    dispatchZk({ type: "PUSH_LOG", payload: safe });
+    setZkLogs((prev) => [...prev.slice(-5), message]);
   }
 
-  /**
-   * Atomically reset all ZK proof state to the initial idle snapshot.
-   *
-   * A single reducer dispatch guarantees ONE React state transition for all
-   * four fields (status / logs / proof / error). This closes the window that
-   * existed with four sequential setState calls where an in-flight onLog
-   * callback from a previous proof run could append to a partially-cleared
-   * log buffer between intermediate renders, causing:
-   *   1. The ring-buffer deduplicator to silently drop the first log line of
-   *      the new proof session if it matched the last stale entry.
-   *   2. The emergency request UI to show a stale "proved" / "recorded" badge
-   *      during the reset frame, then snap to "idle" — a visible flicker that
-   *      caused users to retry and submit duplicate requests.
-   */
   function resetZkCheckpoint() {
-    dispatchZk({ type: "RESET" });
+    setZkStatus("idle");
+    setZkLogs([]);
+    setZkProof(null);
+    setZkError("");
   }
 
-  // O(1) removal: Map keyed by numeric id — no linear scan
   function removeOpenRequest(reqId) {
-    const key = Number(reqId);
     setSelectedRequest((current) =>
-      Number(current?.id) === key ? null : current,
+      Number(current?.id) === Number(reqId) ? null : current,
     );
-    setOpenRequests((prev) => {
-      if (!prev.has(key)) return prev;
-      const next = new Map(prev);
-      next.delete(key);
-      return next;
-    });
+    setOpenRequests((prev) =>
+      prev.filter((r) => Number(r.id) !== Number(reqId)),
+    );
   }
 
   function syncOpenRequest(reqId, fresh) {
-    const key = Number(reqId);
     const request = { ...fresh, id: reqId };
-    setOpenRequests((prev) => {
-      const next = new Map(prev);
-      next.set(key, request);
-      return next;
-    });
+    setOpenRequests((prev) =>
+      prev.map((r) => (Number(r.id) === Number(reqId) ? request : r)),
+    );
     setSelectedRequest((current) =>
-      Number(current?.id) === key ? request : current,
+      Number(current?.id) === Number(reqId) ? request : current,
     );
     return request;
   }
@@ -1964,7 +2458,10 @@ export default function Help() {
   }
 
   function isRequestStatusRace(err) {
-    return err?.operation === "accept_request" && err?.contractCode === 3;
+    return (
+      String(err?.operation || "").startsWith("accept_request") &&
+      (err?.contractCode === 3 || err?.contractCode === 4)
+    );
   }
 
   async function buildPrivacyProof({
@@ -1977,6 +2474,14 @@ export default function Help() {
     action = "",
     retryContext = null,
   }) {
+    // ── Thermal gate (#1105): defer WASM proving when device is too hot ──────
+    const gate = fieldPower.proofGate(campaignId);
+    if (gate.deferred) {
+      setZkStatus("idle");
+      pushZkLog(`Proving deferred — ${gate.reason ?? "device thermal limit"}`);
+      // thermalDeferredNotice is already set by proofGate; UI banner reads it.
+      return null;
+    }
     const zone = buildLocationProofZone({ lat, lng, radiusMeters });
     const dispatchUuid = newDispatchUuid();
     dispatchZk({ type: "SET_STATUS", payload: "proving" });
@@ -1992,15 +2497,22 @@ export default function Help() {
       address,
       retryContext,
     });
-    const proof = await generateLocationProof({
-      lat,
-      lng,
-      campaignId,
-      recipientAddress: address,
-      zone,
-      dispatchUuid,
-      onLog: pushZkLog,
-    });
+    let proof;
+    if (gate.action === "SERVE_FROM_CACHE") {
+      pushZkLog("Proof served from epoch cache");
+      const cached = gate.proof?.proof || gate.proof;
+      proof = withSubmissionIdentity(cached, { dispatchUuid });
+    } else {
+      proof = await generateLocationProof({
+        lat,
+        lng,
+        campaignId,
+        recipientAddress: address,
+        zone,
+        dispatchUuid,
+        onLog: pushZkLog,
+      });
+    }
     // Attach the deterministic idempotency key (UUID + nullifier) to the
     // outbox row before any wallet interaction happens.
     const row = await checkpointReconciler.proofReady(dispatchUuid, {
@@ -2021,8 +2533,10 @@ export default function Help() {
       submissionStatus: CHECKPOINT_STATES.READY,
       retryContext,
     };
-    dispatchZk({ type: "SET_PROOF", payload: checkpoint });
-    dispatchZk({ type: "SET_STATUS", payload: "proved" });
+    // Cache the completed proof so the thermal gate can serve it on future calls.
+    fieldPower.recordCachedProof(campaignId, checkpoint);
+    setZkProof(checkpoint);
+    setZkStatus("proved");
     pushZkLog("Private location proof ready");
     return checkpoint;
   }
@@ -2035,7 +2549,7 @@ export default function Help() {
     }
     const dispatchUuid = checkpoint.dispatchUuid;
     try {
-      dispatchZk({ type: "SET_STATUS", payload: "recording" });
+      setZkStatus("recording");
       pushZkLog("Writing proof fingerprint to Stellar");
       const outcome = await checkpointReconciler.submitRecord(
         dispatchUuid,
@@ -2082,7 +2596,7 @@ export default function Help() {
       }
       dispatchZk({ type: "SET_STATUS", payload: "proved" });
     } catch (err) {
-      dispatchZk({ type: "SET_STATUS", payload: "proved" });
+      setZkStatus("proved");
       pushZkLog(
         `Checkpoint record skipped: ${err.message || "wallet rejected"}`,
       );
@@ -2123,10 +2637,9 @@ export default function Help() {
             retryContext.lat,
             retryContext.lng,
             retryContext.emergencyType,
-            "",
-            "",
+            retryContext.encryptedPayload,
             StellarWalletsKit,
-            row.idempotencyKey,
+            { idempotencyKey: row.idempotencyKey },
           );
           return { ...res, ledger: res.ledger ?? null };
         }
@@ -2214,6 +2727,16 @@ export default function Help() {
       setSubmitError("Connect your Stellar wallet first.");
       return;
     }
+    // ISP-065 severe lag: responders may be looking at outdated history, so the
+    // sender must confirm before the request goes out.
+    if (
+      requiresDispatchOverride(replicaLagMs) &&
+      !window.confirm(dispatchOverrideMessage(replicaLagMs))
+    ) {
+      handleSubmitBusy.current = false;
+      setSubmitError("Dispatch cancelled. Try again once history catches up.");
+      return;
+    }
     setSubmitting(true);
     setSubmitError("");
     resetZkCheckpoint();
@@ -2231,7 +2754,25 @@ export default function Help() {
       } catch (e) {
         throw new Error("campaignId network timeout");
       }
-      const publicLocation = anonymizeLocation(location);
+      const publicLocation = anonymizeLocation(location, disclosureStep);
+      try {
+        await fetch("/api/dispatch/audit", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ type: "disclosure_consent", step: disclosureStep, scope: "request" }),
+        });
+      } catch {
+        // Disclosure auditing must not make emergency dispatch unavailable.
+      }
+      const sealed = await sealRequestPayload({ requester: address, profile });
+      const retryContext = {
+        kind: "create_request",
+        lat: publicLocation[0],
+        lng: publicLocation[1],
+        emergencyType,
+        encryptedPayload: sealed.envelope,
+        submissionId: sealed.submissionId,
+      };
       const checkpoint = await buildPrivacyProof({
         scope: "Private request",
         lat: location[0],
@@ -2240,13 +2781,34 @@ export default function Help() {
         address,
         radiusMeters: 3000,
         action: "private_request_proof",
-        retryContext: {
-          kind: "create_request",
-          lat: publicLocation[0],
-          lng: publicLocation[1],
-          emergencyType,
-        },
+        retryContext,
       });
+      if (!checkpoint) {
+        setSubmitting(false);
+        handleSubmitBusy.current = false;
+        return;
+      }
+      const epoch = Math.floor(Date.now() / (5 * 60 * 1000));
+      const proofData = {
+        credentialHash: checkpoint.nullifier,
+        incidentId: String(campaignId),
+        epoch,
+        zkProof: checkpoint.proof || "present",
+      };
+      const verification = await fetch("/api/dispatch/verify", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          incidentId: String(campaignId),
+          responderId: address,
+          proof: proofData,
+          location: { lat: location[0], lng: location[1] },
+        }),
+      });
+      if (!verification.ok) {
+        const body = await verification.json().catch(() => ({}));
+        throw new Error(body?.reason || "Anti-spoof verification failed");
+      }
       let capturedRequest = null;
       let capturedError = null;
       const outcome = await checkpointReconciler.submitPrimary(
@@ -2258,13 +2820,12 @@ export default function Help() {
               publicLocation[0],
               publicLocation[1],
               emergencyType,
-              "",
-              "",
+              sealed.envelope,
               StellarWalletsKit,
-              checkpoint.idempotencyKey,
+              { idempotencyKey: checkpoint.idempotencyKey },
             );
             capturedRequest = res;
-            return { hash: res.hash, ledger: res.ledger ?? null };
+            return { ...res, ledger: res.ledger ?? null };
           } catch (err) {
             capturedError = err;
             throw err;
@@ -2279,18 +2840,24 @@ export default function Help() {
           payload: proofPatchFromRow(row),
         });
       }
+      const requestResult = capturedRequest || outcome?.result;
+      const requestIdFromResult = requestResult?.requestId;
+      if (requestIdFromResult !== undefined && requestIdFromResult !== null) {
+        setRequestId(requestIdFromResult);
+        setRequestStatus("Pending");
+        saveMyRequestId(requestIdFromResult);
+        const relayCopies = [api.storeDispatchEnvelope(sealed.submissionId, sealed.envelope)];
+        relayCopies.push(api.storeDispatchEnvelope(String(requestIdFromResult), sealed.envelope));
+        await Promise.all(relayCopies.map((promise) => promise.catch(() => {})));
+        clearCrashDraft().catch(() => {});
+        setDraftBanner("dismissed");
+        dispatchZk({
+          type: "PATCH_PROOF",
+          matchDispatchUuid: checkpoint.dispatchUuid,
+          payload: { requestId: requestIdFromResult },
+        });
+      }
       if (row?.status === CHECKPOINT_STATES.CONFIRMED) {
-        const id = capturedRequest?.requestId ?? outcome?.result?.requestId;
-        if (id != null) {
-          setRequestId(id);
-          setRequestStatus("Pending");
-          saveMyRequestId(id);
-          dispatchZk({
-            type: "PATCH_PROOF",
-            matchDispatchUuid: checkpoint.dispatchUuid,
-            payload: { requestId: id },
-          });
-        }
         pushZkLog("Request confirmed on-chain");
         await recordZkCheckpoint(
           address,
@@ -2301,17 +2868,6 @@ export default function Help() {
       } else if (row?.status === CHECKPOINT_STATES.SUBMITTED_PENDING) {
         // Disconnect or ambiguous timeout: never surface as failure. The row
         // stays submitted-pending and reconciles within the bounded window.
-        const id = capturedRequest?.requestId;
-        if (id != null) {
-          setRequestId(id);
-          setRequestStatus("Pending");
-          saveMyRequestId(id);
-          dispatchZk({
-            type: "PATCH_PROOF",
-            matchDispatchUuid: checkpoint.dispatchUuid,
-            payload: { requestId: id },
-          });
-        }
         dispatchZk({ type: "SET_STATUS", payload: "submitted-pending" });
         pushZkLog(
           row.walletDisconnected
@@ -2414,7 +2970,16 @@ export default function Help() {
       await ensureAccountFunded(address);
       if (seq !== handleOfferSeq.current || !handleOfferMounted.current) return;
       const eta = Math.round(Math.random() * 480 + 180);
-      const publicLocation = [...anonymizeLocation(curLocation)];
+      const publicLocation = [...anonymizeLocation(curLocation, disclosureStep)];
+      try {
+        await fetch("/api/dispatch/audit", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ type: "disclosure_consent", step: disclosureStep, scope: "offer" }),
+        });
+      } catch {
+        // Auditing is best-effort and must not block an emergency response.
+      }
       const checkpoint = await buildPrivacyProof({
         scope: "Private responder",
         lat: curLocation[0],
@@ -2431,11 +2996,23 @@ export default function Help() {
           lng: publicLocation[1],
         },
       });
+      if (!checkpoint) return;
+      const epoch = Math.floor(Date.now() / (5 * 60 * 1000));
+      const proofData = { credentialHash: checkpoint.nullifier, incidentId: String(reqId), epoch, zkProof: checkpoint.proof || "present" };
+      try {
+        const vr = await fetch('/api/dispatch/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ incidentId: String(reqId), responderId: address, proof: proofData, location: { lat: curLocation[0], lng: curLocation[1] } }) });
+        if (!vr.ok) {
+          const body = await vr.json().catch(() => ({}));
+          throw new Error(body?.reason || 'Anti-spoof verification failed');
+        }
+      } catch (e) {
+        throw new Error(e?.message || "Anti-spoof verification failed");
+      }
       if (seq !== handleOfferSeq.current || !handleOfferMounted.current) return;
       const latest = await refreshPendingRequest(reqId);
       if (!latest) {
         pushZkLog("Request changed before Stellar confirmation");
-        dispatchZk({ type: "SET_STATUS", payload: "proved" });
+        setZkStatus("proved");
         return;
       }
       checkpoint.retryContext = {
@@ -2466,7 +3043,7 @@ export default function Help() {
               checkpoint.idempotencyKey,
             );
             capturedAccept = res;
-            return { hash: res.hash, ledger: res.ledger ?? null };
+            return { ...res, ledger: res.ledger ?? null };
           } catch (err) {
             capturedError = err;
             throw err;
@@ -2513,11 +3090,7 @@ export default function Help() {
           checkpoint,
         );
         if (!handleOfferMounted.current) return;
-        setOpenRequests((prev) => {
-          const next = new Map(prev);
-          next.delete(reqId);
-          return next;
-        });
+        setOpenRequests((prev) => prev.filter((request) => Number(request.id) !== reqId));
         if (latest.lat != null && latest.lng != null) {
           setRequesterLocation([latest.lat, latest.lng]);
         }
@@ -2555,8 +3128,8 @@ export default function Help() {
       if (!handleOfferMounted.current) return;
       if (isRequestStatusRace(err)) {
         removeOpenRequest(reqId);
-        dispatchZk({ type: "SET_STATUS", payload: "proved" });
-        dispatchZk({ type: "SET_ERROR", payload: "" });
+        setZkStatus("proved");
+        setZkError("");
         pushZkLog("Request is no longer pending");
         alert(err.message);
         return;
@@ -2621,12 +3194,21 @@ export default function Help() {
           if (mounted) {
             setResponders((prev) => {
               const idx = prev.findIndex((p) => p.responder === r.responder);
+              let next;
               if (idx >= 0) {
-                const next = [...prev];
+                next = [...prev];
                 next[idx] = r;
-                return next;
+              } else {
+                next = [...prev, r];
               }
-              return [...prev, r];
+              // Flag off: preserve today's insertion order byte-for-byte.
+              if (!isPredictiveEtaV2Enabled() || !locationRef.current) return next;
+              return rankByRealisticEta(next, {
+                lat: locationRef.current[0],
+                lng: locationRef.current[1],
+                trafficAware: !mapboxFailedRef.current,
+                mapboxFailed: mapboxFailedRef.current,
+              });
             });
             setRequestStatus("Enroute");
             setTrackingIndex(i);
@@ -2636,7 +3218,9 @@ export default function Help() {
         if (!found && mounted) {
           setResponders([]);
         }
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
     }
 
     poll();
@@ -2659,7 +3243,9 @@ export default function Help() {
           location[0],
           location[1],
         );
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
     }
     ping();
     const interval = setInterval(ping, 5000);
@@ -2683,7 +3269,9 @@ export default function Help() {
         if (mounted && req && req.lat != null && req.lng != null) {
           setRequesterLocation([req.lat, req.lng]);
         }
-      } catch {}
+      } catch {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
     }
     fetchRequester();
     const interval = setInterval(fetchRequester, 8000);
@@ -2715,7 +3303,9 @@ export default function Help() {
         );
         filtered.sort((a, b) => b.created_at - a.created_at);
         if (mounted) setMyRequests(filtered);
-      } catch (_) {}
+      } catch (_) {
+        // Best-effort fetch: keep the previous UI state on failure.
+      }
       if (mounted) setMyRequestsLoading(false);
     }
     fetchMyRequests();
@@ -2813,6 +3403,7 @@ export default function Help() {
   return (
     <div
       id="helphone-help-wrap"
+      className={styles["hp-help-wrap"]}
       style={{
         display: "flex",
         height: "100vh",
@@ -2822,6 +3413,7 @@ export default function Help() {
       <aside
         ref={sidebarRef}
         id="helphone-help-sidebar"
+        className={cx(styles["hp-help-sidebar"], showMobileForm && styles["hp-mobile-open"])}
         style={{
           width: "340px",
           minWidth: "340px",
@@ -2834,33 +3426,6 @@ export default function Help() {
           boxShadow: "4px 0 32px rgba(0,0,0,0.25)",
         }}
       >
-        {/* Mobile drag handle — hidden on desktop via CSS */}
-        <button
-          type="button"
-          aria-label={showMobileForm ? "Collapse panel" : "Expand panel"}
-          aria-expanded={showMobileForm}
-          onClick={() => setShowMobileForm((o) => !o)}
-          id="hp-sidebar-drag-handle"
-          style={{
-            display: "none",
-            width: "100%",
-            padding: "12px 0 6px",
-            background: "transparent",
-            border: "none",
-            cursor: "pointer",
-            flexShrink: 0,
-          }}
-        >
-          <div
-            style={{
-              width: "36px",
-              height: "4px",
-              borderRadius: "2px",
-              background: "rgba(255,255,255,0.2)",
-              margin: "0 auto",
-            }}
-          />
-        </button>
         <div style={{ padding: "20px 20px 36px" }}>
           <div
             style={{
@@ -2936,6 +3501,131 @@ export default function Help() {
             ))}
           </div>
 
+          {/* Field tools card — radio bridge, NFC staging, rugged mode (ISP-131/134/135) */}
+          <div className={styles["hp-fieldops-card"]} data-testid="field-ops-card">
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: "8px",
+                gap: "8px",
+              }}
+            >
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  letterSpacing: "0.8px",
+                  color: "rgba(242,236,220,0.55)",
+                }}
+              >
+                FIELD TOOLS
+              </span>
+              <span
+                className={styles["hp-fieldops-badge"]}
+                data-testid="field-transport-badge"
+                style={{
+                  color:
+                    radio.state.status === "linked"
+                      ? "#7DE2A8"
+                      : online
+                        ? "rgba(242,236,220,0.7)"
+                        : "#FFB3AA",
+                }}
+              >
+                {
+                  transportBadge(
+                    getTransport({
+                      online,
+                      radioLinked: radio.state.status === "linked",
+                    }),
+                  ).label
+                }
+              </span>
+            </div>
+            <div className={styles["hp-fieldops-row"]}>
+              <button
+                type="button"
+                className={styles["hp-fieldops-btn"]}
+                aria-label="Open radio bridge"
+                onClick={() => setShowRadioSheet(true)}
+              >
+                Radio
+              </button>
+              <button
+                type="button"
+                className={styles["hp-fieldops-btn"]}
+                aria-label="Open staging check-in"
+                onClick={() => setShowStagingSheet(true)}
+              >
+                Staging
+              </button>
+              <button
+                type="button"
+                className={styles["hp-fieldops-btn"]}
+                role="switch"
+                aria-checked={rugged.enabled}
+                aria-label="Rugged mode for glove use and sunlight"
+                data-testid="rugged-toggle"
+                onClick={rugged.toggle}
+              >
+                Rugged {rugged.enabled ? "ON" : "OFF"}
+              </button>
+              <button
+                type="button"
+                className={styles["hp-fieldops-btn"]}
+                role="switch"
+                aria-checked={motionReduced}
+                aria-label="Reduce motion — disable animations for vestibular comfort"
+                data-testid="reduced-motion-toggle"
+                onClick={() => {
+                  // Cycle: OS default → force-reduce → force-allow → OS default
+                  if (motionOverride === null) setMotionOverride(true);
+                  else if (motionOverride === true) setMotionOverride(false);
+                  else setMotionOverride(null);
+                }}
+              >
+                Motion {motionOverride === null ? "AUTO" : motionReduced ? "OFF" : "ON"}
+              </button>
+            </div>
+            <div
+              style={{
+                marginTop: "8px",
+                fontSize: "10.5px",
+                color: "rgba(242,236,220,0.5)",
+              }}
+              data-testid="field-queue-depth"
+            >
+              Queue {queueDepth()}
+              {sosDispatchedAt
+                ? ` · SOS ${new Date(sosDispatchedAt).toLocaleTimeString()}`
+                : ""}
+              {sos.pttActive ? " · PTT live" : ""}
+              {fieldPower.samplingTier
+                ? ` · GPS ${fieldPower.samplingTier.accuracy}`
+                : ""}
+            </div>
+            {fieldPower.thermalDeferredNotice && (
+              <div
+                role="status"
+                data-testid="thermal-deferred-notice"
+                style={{
+                  marginTop: "6px",
+                  padding: "5px 8px",
+                  borderRadius: "6px",
+                  fontSize: "10.5px",
+                  fontWeight: 700,
+                  color: "#FF7A6B",
+                  background: "rgba(255,122,107,0.12)",
+                  border: "1px solid rgba(255,122,107,0.3)",
+                }}
+              >
+                ⚠ Proving deferred — device too hot
+              </div>
+            )}
+          </div>
+
           <div
             style={{
               padding: "12px 13px",
@@ -2967,9 +3657,8 @@ export default function Help() {
                         ? "rgba(242,236,220,0.28)"
                         : "#B3A6FF",
                   animation:
-                    zkStatus === "proving" ||
-                    zkStatus === "recording" ||
-                    zkStatus === "submitted-pending"
+                    !motionReduced &&
+                    (zkStatus === "proving" || zkStatus === "recording" || zkStatus === "submitted-pending")
                       ? "mdblink 1.2s steps(1) infinite"
                       : "none",
                 }}
@@ -2985,6 +3674,13 @@ export default function Help() {
                 ZK PRIVACY CHECKPOINT
               </span>
               <span
+                data-testid="zk-checkpoint-status"
+                data-pending={
+                  zkStatus === "proving" || zkStatus === "recording" || zkStatus === "submitted-pending"
+                    ? "true"
+                    : "false"
+                }
+                data-finalized={zkStatus === "recorded" ? "true" : "false"}
                 style={{
                   marginLeft: "auto",
                   padding: "2px 7px",
@@ -3171,8 +3867,76 @@ export default function Help() {
             )}
           </div>
 
+          <NetworkStatusIndicator />
+          <ReplicaStaleBadge lagMs={replicaLagMs} />
+
+          {/* #893: offline A* routing from the selected location (routingWorker). */}
+          <OfflineRoutePanel location={location} />
+          {/* #894: pruned state-vector CRDT sync of the shared incident map. */}
+          <IncidentMapSyncPanel location={location} />
+
           {isGetMode && (
             <>
+              {draftBanner === "found" && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: "10px",
+                    background: "rgba(63,132,135,0.14)",
+                    border: "1px solid rgba(63,132,135,0.35)",
+                    borderRadius: "10px",
+                    padding: "10px 12px",
+                    marginBottom: "14px",
+                  }}
+                >
+                  <span style={{ fontSize: "16px", lineHeight: 1 }}>💾</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        color: "#7fb8ba",
+                        marginBottom: "2px",
+                      }}
+                    >
+                      Draft restored
+                    </div>
+                    <div
+                      style={{
+                        fontSize: "11px",
+                        color: "rgba(242,236,220,0.55)",
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      Your previous form data was recovered after the page
+                      closed.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Dismiss draft banner"
+                    onClick={() => {
+                      setDraftBanner("dismissed");
+                      clearCrashDraft().catch(() => {});
+                    }}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "rgba(242,236,220,0.4)",
+                      cursor: "pointer",
+                      fontSize: "14px",
+                      lineHeight: 1,
+                      padding: "2px 4px",
+                      flexShrink: 0,
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
               {requestStatus === "idle" ? (
                 <div style={{ marginBottom: "20px" }}>
                   <h2
@@ -3244,7 +4008,7 @@ export default function Help() {
                             color: "rgba(242,236,220,0.5)",
                           }}
                         >
-                          ETA {Math.round(responders[0].eta_seconds / 60)} min
+                          ETA <EtaLabel etaSeconds={responders[0].eta_seconds} degraded={mapboxFailed} />
                         </span>
                       )}
                   </div>
@@ -3289,10 +4053,7 @@ export default function Help() {
                         {responders[0].eta_seconds && !responderArrived && (
                           <>
                             {" "}
-                            · ETA {Math.round(
-                              responders[0].eta_seconds / 60,
-                            )}{" "}
-                            min
+                            · ETA <EtaLabel etaSeconds={responders[0].eta_seconds} degraded={mapboxFailed} />
                           </>
                         )}
                         {location && responders[0] && (
@@ -3321,7 +4082,11 @@ export default function Help() {
                   locating
                     ? "Requesting…"
                     : location
-                      ? `${location[0].toFixed(4)}, ${location[1].toFixed(4)}`
+                      ? (disclosureStep >= 2
+                          ? `${location[0].toFixed(4)}, ${location[1].toFixed(4)}`
+                          : disclosureStep === 1
+                            ? `${location[0].toFixed(2)}, ${location[1].toFixed(2)} (~1 km)`
+                            : `${location[0].toFixed(1)}, ${location[1].toFixed(1)} (~3 km)`)
                       : "Not set"
                 }
                 done={step1Done}
@@ -3342,6 +4107,17 @@ export default function Help() {
                         Asking for your location…
                       </p>
                     )}
+                    <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+                      {["~3 km", "~1 km", "Exact"].map((label, idx) => (
+                        <button key={label} type="button" onClick={() => setDisclosureStep(idx)}
+                          style={{ padding: "4px 8px", borderRadius: 8, fontSize: 11, border: disclosureStep===idx?"1px solid #7dd3a8":"1px solid rgba(255,255,255,0.2)", background: disclosureStep===idx?"rgba(125,211,168,0.15)":"transparent", color: "#f2ecdc", cursor:"pointer" }}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <p style={{ fontSize: 11, color: "rgba(242,236,220,0.55)", margin: "0 0 8px" }}>
+                      Exact coordinates shared only after your explicit consent.
+                    </p>
                     {locationError && (
                       <p
                         style={{
@@ -3414,8 +4190,8 @@ export default function Help() {
                         aria-expanded={searchSuggestions.length > 0}
                         aria-controls="hp-search-suggestions"
                         aria-activedescendant={
-                          activeSuggestion >= 0
-                            ? `hp-suggestion-${activeSuggestion}`
+                          activeSuggestion >= 0 && searchSuggestions[activeSuggestion]
+                            ? `hp-suggestion-${searchSuggestions[activeSuggestion].id}`
                             : undefined
                         }
                       />
@@ -3467,7 +4243,7 @@ export default function Help() {
                             {searchSuggestions.map((feature, idx) => (
                               <button
                                 key={feature.id}
-                                id={`hp-suggestion-${idx}`}
+                                id={`hp-suggestion-${feature.id}`}
                                 role="option"
                                 aria-selected={idx === activeSuggestion}
                                 type="button"
@@ -3482,7 +4258,7 @@ export default function Help() {
                                       ? "rgba(255,255,255,0.07)"
                                       : "transparent",
                                   color: "rgba(242,236,220,0.9)",
-                                  textAlign: "left",
+                                  textAlign: "start",
                                   cursor: "pointer",
                                   display: "block",
                                 }}
@@ -3750,9 +4526,9 @@ export default function Help() {
                     lineHeight: 1.5,
                   }}
                 >
-                  {openRequests.size === 0
+                  {openRequests.length === 0
                     ? "No one nearby needs help right now."
-                    : `${openRequests.size} active request${openRequests.size > 1 ? "s" : ""} on the map. Tap a pin to help.`}
+                    : `${openRequests.length} active request${openRequests.length > 1 ? "s" : ""} on the map. Tap a pin to help.`}
                 </p>
               </div>
 
@@ -3895,7 +4671,7 @@ export default function Help() {
                           color: "#F4ECDC",
                         }}
                       >
-                        {selectedRequest.nickname || "Anonymous"}
+                        {sanitizeText(selectedRequest.nickname) || "Anonymous"}
                       </div>
                       {(() => {
                         const et = EMERGENCY_TYPES.find(
@@ -3919,7 +4695,7 @@ export default function Help() {
                           color: "rgba(242,236,220,0.4)",
                         }}
                       >
-                        {selectedRequest.contact || ""}
+                        {sanitizeText(selectedRequest.contact) || ""}
                       </div>
                     </div>
                     <button
@@ -4015,7 +4791,7 @@ export default function Help() {
                   >
                     ACTIVE REQUESTS
                   </div>
-                  {openRequests.size === 0 ? (
+                  {openRequests.length === 0 ? (
                     <p
                       style={{
                         fontSize: "12px",
@@ -4026,7 +4802,7 @@ export default function Help() {
                       No one nearby needs help right now. Check back soon.
                     </p>
                   ) : (
-                    Array.from(openRequests.values()).map((req) => (
+                    openRequests.map((req) => (
                       <button
                         key={req.id}
                         onClick={() => setSelectedRequest(req)}
@@ -4041,7 +4817,7 @@ export default function Help() {
                           display: "flex",
                           alignItems: "center",
                           gap: "10px",
-                          textAlign: "left",
+                          textAlign: "start",
                         }}
                       >
                         <img
@@ -4062,7 +4838,7 @@ export default function Help() {
                               color: "#F4ECDC",
                             }}
                           >
-                            {req.nickname || "Anonymous"}
+                            {sanitizeText(req.nickname) || "Anonymous"}
                           </div>
                           {(() => {
                             const et = EMERGENCY_TYPES.find(
@@ -4300,7 +5076,7 @@ export default function Help() {
         </div>
       </aside>
 
-      <div id="helphone-help-map" style={{ flex: 1, position: "relative" }}>
+      <div ref={mapContainerRef} id="helphone-help-map" className={styles["hp-help-main"]} style={{ flex: 1, position: "relative" }}>
         <Map
           mapboxAccessToken={MAPBOX_TOKEN}
           initialViewState={{
@@ -4310,10 +5086,26 @@ export default function Help() {
           }}
           style={{ width: "100%", height: "100%" }}
           mapStyle={MAP_STYLES[mapStyleIndex].url}
+          onError={() => setMapboxFailed(true)}
           onClick={(e) => {
-            if (isGetMode && requestStatus === "idle") {
+            if (isGetMode && requestStatus === "idle" && e?.lngLat?.lat != null && e?.lngLat?.lng != null) {
               setLocation([e.lngLat.lat, e.lngLat.lng]);
             }
+          }}
+          onMove={(e) => {
+            const vs = e?.viewState;
+            // ADR-008: keep the clustering grid in sync with the camera.
+            if (vs) setMapViewState(vs);
+            if (!vs) return;
+            const z = Number.isFinite(vs.zoom) ? vs.zoom : 2;
+            const scale = Math.pow(2, Math.max(-4, Math.min(4, (z - 2) * 0.25)));
+            setMapViewport((prev) => ({
+              ...prev,
+              zoom: z,
+              scale,
+              offsetX: Number.isFinite(vs.longitude) ? -vs.longitude * 2 : 0,
+              offsetY: Number.isFinite(vs.latitude) ? vs.latitude * 2 : 0,
+            }));
           }}
         >
           {location && <MapController center={location} zoom={14} />}
@@ -4340,7 +5132,7 @@ export default function Help() {
                   {profile.nickname && (
                     <>
                       <br />
-                      {profile.nickname}
+                      {sanitizeText(profile.nickname)}
                     </>
                   )}
                 </Popup>
@@ -4371,7 +5163,7 @@ export default function Help() {
                   {profile.nickname && (
                     <>
                       <br />
-                      {profile.nickname}
+                      {sanitizeText(profile.nickname)}
                     </>
                   )}
                 </Popup>
@@ -4411,7 +5203,7 @@ export default function Help() {
                       {r.eta_seconds && (
                         <>
                           <br />
-                          ETA: {Math.round(r.eta_seconds / 60)} min
+                          ETA: <EtaLabel etaSeconds={r.eta_seconds} degraded={mapboxFailed} />
                         </>
                       )}
                     </Popup>
@@ -4421,8 +5213,8 @@ export default function Help() {
               </Fragment>
             ))}
 
-          {!isGetMode &&
-            Array.from(openRequests.values()).map((req) => (
+          {!mapClusteringEnabled && !isGetMode &&
+            openRequests.map((req) => (
               <CharMarker
                 key={req.id}
                 charName={pickChar("default", req.id)}
@@ -4442,7 +5234,7 @@ export default function Help() {
                     closeButton={false}
                   >
                     <strong style={{ color: "#FF7A6B" }}>
-                      {req.nickname || "Anonymous"}
+                      {sanitizeText(req.nickname) || "Anonymous"}
                     </strong>
                     <br />
                     <span style={{ fontSize: "11px", color: "#a2a586" }}>
@@ -4463,8 +5255,10 @@ export default function Help() {
               requesterLng={location?.[1]}
               requesterChar={myChar}
               etaSeconds={responders[0].eta_seconds}
+              mapboxFailed={mapboxFailed}
               isArrived={responderArrived}
               isResponderView={false}
+              overlayActive={hasHelpOverlays}
               onResolve={async () => {
                 try {
                   await resolveRequest(
@@ -4494,13 +5288,47 @@ export default function Help() {
                 requesterLng={requesterLocation[1]}
                 requesterChar={pickChar("default", lastOfferReceipt.nickname)}
                 etaSeconds={null}
+                mapboxFailed={mapboxFailed}
                 isArrived={responderArrived}
                 isResponderView={true}
                 isMarkingArrived={arrivalSubmitting}
                 onMarkArrived={handleMarkArrived}
+                overlayActive={hasHelpOverlays}
               />
             )}
         </Map>
+        {hasHelpOverlays && (
+          <canvas
+            key={overlayMountKey}
+            ref={overlayCanvasRef}
+            aria-hidden="true"
+            data-testid="help-map-overlay-canvas"
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              pointerEvents: "none",
+            }}
+          />
+        )}
+
+        {mapClusteringEnabled && !isGetMode && openRequests.length > 0 && (
+          <ClusteredMapLayer
+            points={openRequests}
+            viewState={mapViewState}
+            width={mapSize.width}
+            height={mapSize.height}
+            onMarkerClick={(hit) => {
+              const req = openRequests[hit.index];
+              if (req) {
+                setSelectedRequest(req);
+                setPopupMarker(`req-${req.id}`);
+              }
+            }}
+            style={{ position: "absolute", inset: 0, zIndex: 5 }}
+          />
+        )}
 
         <div
           ref={styleSelectorRef}
@@ -4575,7 +5403,7 @@ export default function Help() {
                     color:
                       i === mapStyleIndex ? "#B3A6FF" : "rgba(242,236,220,0.7)",
                     cursor: "pointer",
-                    textAlign: "left",
+                    textAlign: "start",
                     display: "block",
                     transition: "background 0.15s",
                   }}
@@ -4762,7 +5590,7 @@ export default function Help() {
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {profile.nickname || "Anonymous"}
+                      {sanitizeText(profile.nickname) || "Anonymous"}
                     </div>
                     <div
                       style={{
@@ -4998,6 +5826,27 @@ export default function Help() {
           open={showOnboarding}
           onClose={() => setShowOnboarding(false)}
           onConnectWallet={() => promptWalletConnection()}
+        />
+
+        <RadioSheet
+          open={showRadioSheet}
+          onClose={() => setShowRadioSheet(false)}
+          bridge={radio}
+        />
+
+        <StagingSheet
+          open={showStagingSheet}
+          onClose={() => setShowStagingSheet(false)}
+          checkIn={nfc}
+        />
+
+        <SosSheet
+          open={showSosSheet}
+          onCancel={() => setShowSosSheet(false)}
+          onConfirm={() => {
+            setShowSosSheet(false);
+            sos.commit({ source: "sos-sheet", force: true });
+          }}
         />
 
         {!location && (
@@ -5267,7 +6116,7 @@ export default function Help() {
                       border: `1.5px solid ${isSelected ? "#FF7A6B" : "rgba(255,255,255,0.08)"}`,
                       borderRadius: "14px",
                       cursor: "pointer",
-                      textAlign: "left",
+                      textAlign: "start",
                       transition: "border-color 0.15s, background 0.15s",
                     }}
                   >
@@ -5349,55 +6198,36 @@ export default function Help() {
 
       <style>{`
         @media (max-width: 768px) {
-          #helphone-help-wrap {
-            position: relative;
-            overflow-x: hidden;
-            max-width: 100vw;
-          }
+          #helphone-help-wrap { position: relative; }
           #helphone-help-sidebar {
             position: fixed !important;
             bottom: 0 !important;
             left: 0 !important;
             width: 100% !important;
             min-width: 0 !important;
-            max-height: 80vh !important;
+            max-height: 70vh !important;
             border-radius: 20px 20px 0 0 !important;
-            box-shadow: 0 -8px 40px rgba(0,0,0,0.45) !important;
-            transform: translateY(calc(100% - 96px)) !important;
+            box-shadow: 0 -8px 40px rgba(0,0,0,0.35) !important;
+            transform: translateY(calc(100% - 50px)) !important;
             transition: transform 0.35s cubic-bezier(0.22, 0.75, 0.2, 1) !important;
             z-index: 2000 !important;
-            overscroll-behavior: contain !important;
           }
-          #helphone-help-sidebar.hp-mobile-open {
+          #helphone-help-sidebar.${styles["hp-mobile-open"]} {
             transform: translateY(0) !important;
           }
           #helphone-help-sidebar::before {
-            content: none;
+            content: '';
+            display: block;
+            width: 36px;
+            height: 4px;
+            border-radius: 2px;
+            background: rgba(255,255,255,0.15);
+            margin: 10px auto 0;
           }
-          #hp-sidebar-drag-handle {
-            display: flex !important;
-          }
-          #helphone-help-map {
-            height: 100vh !important;
-            flex: none !important;
-            width: 100vw !important;
-          }
-          #hp-mobile-form-toggle { display: flex !important; bottom: 108px !important; }
-          #helphone-help-sidebar > div:not(#hp-sidebar-drag-handle) { padding-top: 6px !important; }
-          #hp-hint-overlay {
-            bottom: 108px !important;
-            font-size: 12px !important;
-            padding: 8px 14px !important;
-            max-width: calc(100vw - 40px) !important;
-            overflow: hidden !important;
-            text-overflow: ellipsis !important;
-            white-space: nowrap !important;
-          }
-        }
-        @media (max-width: 480px) {
-          #helphone-help-sidebar {
-            max-height: 88vh !important;
-          }
+          #helphone-help-map { height: 100vh !important; flex: none !important; }
+          #hp-mobile-form-toggle { display: flex !important; }
+          #helphone-help-sidebar > div { padding-top: 8px !important; }
+          #hp-hint-overlay { bottom: 80px !important; font-size: 12px !important; padding: 8px 14px !important; max-width: calc(100vw - 40px) !important; overflow: hidden !important; text-overflow: ellipsis !important; }
         }
       `}</style>
     </div>

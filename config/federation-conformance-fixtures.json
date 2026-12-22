@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0.0",
+  "expiresAt": "2027-Q1",
+  "fixtures": [
+    {
+      "name": "concurrent-status-edit-lww",
+      "peerId": "tenant-lagos-01",
+      "incoming": {
+        "messageId": "msg-101",
+        "senderNodeId": "tenant-lagos-02",
+        "ledgerSeq": 42,
+        "vectorClock": { "tenant-lagos-01": 3, "tenant-lagos-02": 5 },
+        "status": "dispatched"
+      },
+      "local": {
+        "ledgerSeq": 40,
+        "vectorClock": { "tenant-lagos-01": 4, "tenant-lagos-02": 4 },
+        "status": "pending"
+      },
+      "expectedStatus": "dispatched"
+    },
+    {
+      "name": "duplicate-delivery-idempotent",
+      "peerId": "tenant-lagos-01",
+      "messageId": "msg-101",
+      "expectedAction": "deduplicate"
+    }
+  ]
+}

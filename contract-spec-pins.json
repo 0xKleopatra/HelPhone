@@ -1,0 +1,29 @@
+{
+  "$comment": "#863 — contract-spec hash pins. Enforced by scripts/check-contract-spec-pins.js. A change to any pinned lib.rs must regenerate soroban-bindings.ts and update the hash here in the same PR.",
+  "pins": [
+    {
+      "crate": "aegis_vault",
+      "source": "contracts/aegis_vault/src/lib.rs",
+      "sha256": "2e3a484f12c56bfa9c64e3c859d8874f07a3e4987472293d8b00bdbed6c50f79",
+      "reviewed": "2026-12-20"
+    },
+    {
+      "crate": "emergency_vault",
+      "source": "contracts/emergency_vault/src/lib.rs",
+      "sha256": "ceabd3e3c0790b2b8738101cd71ae9b599f689bd09c3aeafd25d8faa484e4f1b",
+      "reviewed": "2026-12-20"
+    },
+    {
+      "crate": "helphone_dao",
+      "source": "contracts/helphone_dao/src/lib.rs",
+      "sha256": "6488dba63f6562d54265562bed915e7b682df8a2ebd06ccbcbc2265ba852decd",
+      "reviewed": "2026-12-20"
+    },
+    {
+      "crate": "maintainer_vault",
+      "source": "contracts/maintainer_vault/src/lib.rs",
+      "sha256": "5c8f82692809718ca0f21fd4bd3722f41d8f243fd653ef1cc1e139440e809b7d",
+      "reviewed": "2026-12-20"
+    }
+  ]
+}
