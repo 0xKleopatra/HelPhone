@@ -94,9 +94,57 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hp-marker-active {
-    animation: none;
+  .hp-marker-active,
+  [style*="mdpulse"],
+  [style*="mdfloat"],
+  [style*="spin"],
+  [style*="mddrift"],
+  [style*="mddash"],
+  [style*="mdblink"] {
+    animation: none !important;
   }
+
+  /* SVG SMIL — the browser honours this attribute */
+  animate,
+  animateTransform,
+  animateMotion {
+    display: none;
+  }
+}
+
+/* JS-driven override: data-reduced-motion="1" on <html> (set by App.tsx boot
+   code and kept in sync with OS changes + user toggle). This catches the cases
+   where the OS flag hasn't propagated to the media query yet, and also handles
+   the user-override-force-off path where the OS says reduce but the user
+   overrides back to allow motion (data-reduced-motion="0" selector below). */
+:root[data-reduced-motion="1"] {
+  --hp-motion-duration: 0ms;
+  --hp-transition-duration: 0ms;
+}
+
+:root[data-reduced-motion="1"] .hp-marker-active,
+:root[data-reduced-motion="1"] [style*="mdpulse"],
+:root[data-reduced-motion="1"] [style*="mdfloat"],
+:root[data-reduced-motion="1"] [style*="spin"],
+:root[data-reduced-motion="1"] [style*="mddrift"],
+:root[data-reduced-motion="1"] [style*="mddash"],
+:root[data-reduced-motion="1"] [style*="mdblink"] {
+  animation: none !important;
+  transition: none !important;
+}
+
+:root[data-reduced-motion="1"] animate,
+:root[data-reduced-motion="1"] animateTransform,
+:root[data-reduced-motion="1"] animateMotion {
+  display: none;
+}
+
+.hp-perf-governor [style*="mdpulse"],
+.hp-perf-governor [style*="mdfloat"],
+.hp-perf-governor [style*="spin"],
+.hp-perf-governor [style*="mddrift"],
+.hp-perf-governor .hp-marker-active {
+  animation: none !important;
 }
 
 /* RevealDiv transition helper */

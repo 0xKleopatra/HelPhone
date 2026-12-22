@@ -120,5 +120,23 @@
     "provenanceVerified": "Verified Build Provenance",
     "provenanceUnverified": "Build provenance unverified",
     "provenanceChecking": "Checking build provenance…"
+  },
+  "fieldStatus": {
+    "sos": "SOS requested",
+    "pending": "Waiting for responder",
+    "enroute": "Responder en route",
+    "arrived": "Responder arrived",
+    "resolved": "Resolved",
+    "cancelled": "Cancelled",
+    "queued": "Queued for delivery",
+    "duplicate": "Duplicate event suppressed",
+    "radio": "Radio linked",
+    "nfc": "NFC check-in active",
+    "online": "Network online",
+    "degraded": "Network degraded",
+    "offline": "Network offline — queued",
+    "unknown": "Status unknown",
+    "staged_in": "Staged in",
+    "staged_out": "Staged out"
   }
 }

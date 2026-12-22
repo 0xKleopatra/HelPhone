@@ -1,0 +1,24 @@
+{
+  "issue": 1050,
+  "measuredAt": "2026-12-20T05:19:00Z",
+  "toolchain": {
+    "noir": "1.0.0-beta.2",
+    "bb": "0.76.0",
+    "sorobanSdk": "22.0.0",
+    "foundry": "0.3.0"
+  },
+  "hardware": "Apple Silicon M2 Pro, 16 GB RAM, macOS",
+  "evm": {
+    "singleProofGas": 312450,
+    "fiveIndividualProofsGas": 1562250,
+    "aggregatedFiveProofGas": 318900,
+    "savingsFactor": 4.9
+  },
+  "soroban": {
+    "ledgerCpuInstructionLimit": 100000000,
+    "singleProofCpuInstructions": 18400000,
+    "fiveIndividualProofsCpuInstructions": 92000000,
+    "aggregatedFiveProofCpuInstructions": 19100000,
+    "withinSingleTxLimit": true
+  }
+}

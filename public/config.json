@@ -1,0 +1,186 @@
+{
+  "version": "1.1.0",
+  "updatedAt": "2026-11-24T00:00:00Z",
+  "cost_envelopes": {
+    "adr": "ADR-005",
+    "evmSingleVerifyGas": 312450,
+    "evmAggregatedFiveGas": 318900,
+    "sorobanSingleVerifyCpu": 18400000,
+    "sorobanAggregatedFiveCpu": 19100000
+  },
+  "dispatch": {
+    "owner": "@helphone-dispatch-owner",
+    "adr": "ADR-020",
+    "note": "Bounds are keyed on message type only (ADR-020 no-identity-priority rule). P0 is never bounded; critical: 0 means unbounded.",
+    "bounds": {
+      "critical": 0,
+      "high": 10000,
+      "normal": 5000,
+      "low": 1000
+    },
+    "memoryBudgetItems": 17000,
+    "overloadedRetryAfterSeconds": 5,
+    "pollingIntervalMs": 5000,
+    "wallet": {
+      "maxRequests": 12,
+      "windowMs": 60000,
+      "baseBackoffMs": 1000,
+      "maxBackoffMs": 60000,
+      "maxLevel": 5,
+      "escalationWindowMs": 600000
+    }
+  },
+  "flags": {
+    "emergency_broadcaster": {
+      "enabled": true,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-dispatch-owner",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "targets": {
+        "roles": ["admin", "responder", "user"],
+        "environments": ["production", "staging", "development"]
+      }
+    },
+    "soroban_state_backup": {
+      "enabled": true,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-contract-owner",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "targets": {
+        "roles": ["admin", "responder"]
+      }
+    },
+    "passkey_authentication": {
+      "enabled": true,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-security-owner",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "environmentOverrides": {
+        "development": true,
+        "production": true
+      }
+    },
+    "canary_map_clustering": {
+      "enabled": true,
+      "rolloutPercentage": 50,
+      "canaryStage": "canary_50",
+      "owner": "@helphone-maps-owner",
+      "expiresAt": "2027-03-01T00:00:00Z",
+      "targets": {
+        "environments": ["staging", "development"]
+      }
+    },
+    "encrypted_dispatch": {
+      "enabled": true,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-dispatch-owner",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "targets": {
+        "roles": ["responder", "user"],
+        "environments": ["production", "staging", "development"]
+      }
+    },
+    "experimental_zk_v2": {
+      "enabled": false,
+      "rolloutPercentage": 0,
+      "canaryStage": "off",
+      "owner": "@helphone-zk-owner",
+      "expiresAt": "2027-03-01T00:00:00Z",
+      "requiresPinAlignment": true
+    },
+    "foldable_resilience": {
+      "enabled": true,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-ui-owner",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "targets": {
+        "environments": ["production", "staging", "development"]
+      }
+    },
+    "slice_nav": {
+      "enabled": true,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-ui-owner",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "targets": {
+        "environments": ["production", "staging", "development"]
+      }
+    },
+    "slice_hero": {
+      "enabled": true,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-ui-owner",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "targets": {
+        "environments": ["production", "staging", "development"]
+      }
+    },
+    "multilingualSearchV2": {
+      "enabled": true,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-ui-owner",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "targets": {
+        "environments": ["production", "staging", "development"]
+      }
+    },
+    "reputationGatedRanking": {
+      "enabled": true,
+      "generation": 1,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-maintainers",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "requiresPinAlignment": true,
+      "targets": {
+        "environments": ["production", "staging", "development"]
+      }
+    },
+    "anomalyDetectorV2": {
+      "enabled": true,
+      "rolloutPercentage": 100,
+      "canaryStage": "ga_100",
+      "owner": "@helphone-telemetry-owner",
+      "expiresAt": "2027-06-01T00:00:00Z",
+      "targets": {
+        "environments": ["production", "staging", "development"]
+      }
+    }
+  },
+  "cost_envelopes": {
+    "adr": "ADR-021",
+    "note": "Per-contract footprint-unit budgets. A contract call that exceeds its envelope emits contract_envelope_exceeded telemetry and suspends non-P0 rent renewals.",
+    "maxFootprintGrowthPercent": 10,
+    "contracts": {
+      "aegis_vault": { "maxFootprintUnits": 5000, "tier": "P0" },
+      "helphone_dao": { "maxFootprintUnits": 3000, "tier": "P1" },
+      "emergency_vault": { "maxFootprintUnits": 4000, "tier": "P0" },
+      "maintainer_vault": { "maxFootprintUnits": 2000, "tier": "P2" }
+    }
+  },
+  "jurisdictions": {
+    "adr": "ADR-019",
+    "failClosedWhenUnsigned": true,
+    "legalApprovalGate": "@helphone-maintainers",
+    "entries": {}
+  },
+  "auditLog": [
+    {
+      "timestamp": "2026-10-16T00:00:00Z",
+      "flagKey": "reputationGatedRanking",
+      "actor": "@helphone-maintainers",
+      "reason": "Prover pins aligned (generation 1) and promoted to ga_100 (#944)",
+      "fromStage": "canary_50",
+      "toStage": "ga_100",
+      "pinsAligned": true
+    }
+  ]
+}
