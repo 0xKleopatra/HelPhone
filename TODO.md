@@ -48,7 +48,7 @@ See `docs/onboarding-ladder.md` for the curriculum.
   <!-- first-spike | difficulty: intermediate | mentor: @helphone-dispatch-owner | demo-slot: 2027-Q1 | subsystem: api | ladder: 2 -->
   Add to `server/routes/health.ts`, document in `swagger.json`, test in `test/server-api.test.js`.
 
-- [ ] Label all routes in `server/routes/docs.ts` with their ADR-020 priority tier
+- [x] Label all routes in `server/routes/docs.ts` with their ADR-020 priority tier
   <!-- first-spike | difficulty: intermediate | mentor: @helphone-dispatch-owner | demo-slot: 2027-Q1 | subsystem: api | ladder: 2 -->
   Use the P0/P1/P2/P3 vocabulary from ADR-020. Add JSDoc comments to each route handler.
 
@@ -90,15 +90,20 @@ See `docs/onboarding-ladder.md` for the curriculum.
 
 ## Production readiness
 
+- [x] ISP-020–023 local implementation: map fallback chain, grant cascade helpers, RPC ledger pinning, indexer backpressure (verification still pending)
+- [ ] Deploy `aegis_vault`, `emergency_vault`, `helphone_dao`, and `maintainer_vault` to testnet and set the four cascade contract IDs
+- [ ] Execute the ISP-021 cascade on testnet with real wallet signatures and indexer reconciliation
+- [ ] Run the low-end Android / BrowserStack map matrix (`docs/device-lab-android.md`)
+- [ ] Run the indexer load harness at 500 events/s for 30 minutes on provisioned Postgres/Redis
 - [ ] Deploy `aegis_vault` to testnet/mainnet and set `VITE_AEGIS_VAULT_ID`
-- [ ] Decide whether `helphone-contract` should be deployed separately or bundled per environment
+- [x] Decide whether `helphone-contract` should be deployed separately or bundled per environment — see ADR-023
 - [ ] Add a real indexer for Soroban events if long-term audit/search is needed
 - [ ] Replace the localStorage fallback once on-chain reads are fully stable
 
 ## Architecture (ADR follow-up actions)
 
 - [ ] Implement `teaching_bps` field in `contracts/helphone_dao/src/sustainability.rs` (ADR-015)
-- [ ] Complete `circuits/responder_credential/` Noir circuit (ADR-016)
+- [x] Complete `circuits/responder_credential/` Noir circuit (ADR-016) — issue #864
 - [ ] Composite partition key `(tenant_id, ledger_seq)` in `server/db/partitioning.js` (ADR-017)
 - [ ] Federation peer seed list storage key in `contracts/helphone_dao` (ADR-018)
 - [ ] `JurisdictionGate` halt mode in `server/db/connection.ts` (ADR-019, pending legal review)

@@ -53,13 +53,19 @@ export default defineConfig({
     // larger timeout and would make the default suite crawl.
     {
       name: 'chromium',
-      testIgnore: [/throttling\.spec\.ts/, /layout\.spec\.ts/, /perf-budget\.spec\.ts/],
+      testIgnore: [/throttling\.spec\.ts/, /layout\.spec\.ts/, /perf-budget\.spec\.ts/, /map-fallback\.spec\.ts/],
       use: { browserName: 'chromium' },
     },
     {
       name: 'throttling',
       testMatch: /throttling\.spec\.ts/,
       timeout: 180_000,
+      use: { browserName: 'chromium' },
+    },
+    {
+      name: 'map-fallback',
+      testMatch: /map-fallback\.spec\.ts/,
+      timeout: 120_000,
       use: { browserName: 'chromium' },
     },
     // ── Synthetic monitoring: same specs, two profiles ────────────
@@ -124,5 +130,33 @@ export default defineConfig({
       viewport: { width: 2560, height: 1440 },
       deviceScaleFactor: 1,
     }),
+
+    // ── WebRTC NAT matrix (tests/e2e/webrtc-nat.spec.ts) — issue #907 ──────
+    // Five topology legs: full-cone, restricted-cone, port-restricted,
+    // symmetric (no relay, must fall back to WS), symmetric-with-relay.
+    // Run the full matrix: npm run test:e2e:webrtc-nat
+    // Run one leg:        npx playwright test --project=webrtc-nat-full-cone
+    ...[
+      { topology: 'full-cone',            requireRelay: false },
+      { topology: 'restricted-cone',      requireRelay: false },
+      { topology: 'port-restricted',      requireRelay: false },
+      { topology: 'symmetric',            requireRelay: true  },
+      { topology: 'symmetric-with-relay', requireRelay: true  },
+    ].map(({ topology, requireRelay }) => ({
+      name: `webrtc-nat-${topology}`,
+      testMatch: /webrtc-nat\.spec\.ts/,
+      metadata: { topology, requireRelay },
+      use: { browserName: 'chromium' },
+    })),
+
+    // ── Background-kill drills (tests/e2e/background-kill.spec.ts) ─────────
+    // Simulates OS killing the app on a locked phone; asserts the dispatch
+    // subscription resumes within the SLA after relaunch.
+    {
+      name: 'background-kill',
+      testMatch: /background-kill\.spec\.ts/,
+      timeout: 60_000,
+      use: { browserName: 'chromium' },
+    },
   ],
 })

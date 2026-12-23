@@ -29,6 +29,16 @@ import {
   rpc,
   Networks,
 } from "@stellar/stellar-sdk";
+import { estimateSorobanStorageBudget } from "../services/sorobanStorageBudget.js";
+import {
+  estimateDynamicFee,
+  pinRpcAttempt,
+  MAX_LEDGER_STALENESS,
+  jitteredBackoffMs,
+  classifySorobanFailure,
+  isRetryableCategory,
+} from "./sorobanTx";
+import { pinActiveRpcUrl } from "./rpcHealth";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -62,6 +72,20 @@ export interface FlushResult {
   results: BatchResult[];
   /** true if every operation succeeded (no rejections). */
   ok: boolean;
+  /** Estimated fee (stroops) for the submitted batch. */
+  estimatedFee?: number;
+}
+
+export class SorobanBudgetExceededError extends Error {
+  readonly code = "SOROBAN_BUDGET_EXCEEDED";
+  readonly estimatedFee: number;
+  readonly maxFeeBudget: number;
+  constructor(estimatedFee: number, maxFeeBudget: number) {
+    super(`Soroban transaction fee ${estimatedFee} exceeds budget ${maxFeeBudget}. Split the batch or reduce operations.`);
+    this.name = "SorobanBudgetExceededError";
+    this.estimatedFee = estimatedFee;
+    this.maxFeeBudget = maxFeeBudget;
+  }
 }
 
 export interface TxBatcherOptions {
@@ -71,6 +95,10 @@ export interface TxBatcherOptions {
   rpcUrl?: string;
   /** Transaction timeout in seconds (default 30). */
   timeoutSecs?: number;
+  /** Max fee (stroops) budget for a single submitted transaction. */
+  maxFeeBudget?: number;
+  /** Optional estimator for storage entries per queued op. */
+  estimateEntries?: (entries: BatchEntry[]) => Array<{key:string;bytes:number;reads:number;writes:number;ttlLedgers:number;persistent?:boolean}>;
 }
 
 // ── TxBatcher ─────────────────────────────────────────────────────────────
@@ -81,6 +109,8 @@ export class TxBatcher {
   private readonly _network: string;
   private readonly _rpcUrl: string;
   private readonly _timeoutSecs: number;
+  private readonly _maxFeeBudget: number | null;
+  private readonly _estimateEntries: TxBatcherOptions["estimateEntries"] | null;
   private readonly _queue: BatchEntry[] = [];
   private _flushed = false;
 
@@ -110,6 +140,8 @@ export class TxBatcher {
         : undefined) ??
       "https://soroban-testnet.stellar.org";
     this._timeoutSecs = opts.timeoutSecs ?? DEFAULT_TIMEOUT_SECS;
+    this._maxFeeBudget = typeof opts.maxFeeBudget === "number" && opts.maxFeeBudget >= 0 ? opts.maxFeeBudget : null;
+    this._estimateEntries = typeof opts.estimateEntries === "function" ? opts.estimateEntries : null;
   }
 
   /** Number of operations currently queued. */
@@ -148,24 +180,68 @@ export class TxBatcher {
    * - Individual per-operation success/failure is reflected in `results[i].status`.
    */
   async flush(): Promise<FlushResult> {
-    if (this._flushed) {
-      throw new Error("TxBatcher: flush() has already been called");
-    }
-    this._flushed = true;
+    const results = await this.flushAll();
+    if (results.length <= 1) return results[0] ?? { hash: "", results: [], ok: true };
+    return {
+      hash: results.map((r) => r.hash).filter(Boolean).join(","),
+      results: results.flatMap((r) => r.results),
+      ok: results.every((r) => r.ok),
+      estimatedFee: results.reduce((sum, r) => sum + (r.estimatedFee ?? 0), 0),
+    };
+  }
 
-    if (this._queue.length === 0) {
-      return { hash: "", results: [], ok: true };
-    }
+  private estimateFee(): number {
+    const entries = this._estimateEntries
+      ? this._estimateEntries([...this._queue])
+      : this._queue.map((entry) => ({
+          key: entry.label,
+          bytes: 0,
+          reads: 1,
+          writes: 1,
+          ttlLedgers: 0,
+          persistent: true,
+        }));
+    return estimateSorobanStorageBudget(entries).transactionFee + Number(BASE_FEE) * Math.max(0, this._queue.length - 1);
+  }
 
-    const rpcServer = new rpc.Server(this._rpcUrl, { allowHttp: false });
+  private async flushChunk(chunk: BatchEntry[]): Promise<FlushResult> {
+    const pinnedUrl = pinActiveRpcUrl() || this._rpcUrl;
+    const pinned = pinRpcAttempt(pinnedUrl);
+    const rpcServer = pinned.server;
+    const estimatedFee = this._maxFeeBudget !== null || this._estimateEntries
+      ? estimateSorobanStorageBudget(
+          (this._estimateEntries ? this._estimateEntries(chunk) : chunk.map((entry) => ({
+            key: entry.label,
+            bytes: 0,
+            reads: 1,
+            writes: 1,
+            ttlLedgers: 0,
+            persistent: true,
+          }))),
+        ).transactionFee + Number(BASE_FEE) * Math.max(0, chunk.length - 1)
+      : undefined;
+    if (this._maxFeeBudget !== null && typeof estimatedFee === "number" && estimatedFee > this._maxFeeBudget && chunk.length > 1) {
+      const mid = Math.ceil(chunk.length / 2);
+      const left = await this.flushChunk(chunk.slice(0, mid));
+      const right = await this.flushChunk(chunk.slice(mid));
+      return {
+        hash: right.hash || left.hash,
+        results: [...left.results, ...right.results],
+        ok: left.ok && right.ok,
+        estimatedFee: (left.estimatedFee ?? 0) + (right.estimatedFee ?? 0),
+      };
+    }
+    if (this._maxFeeBudget !== null && typeof estimatedFee === "number" && estimatedFee > this._maxFeeBudget) {
+      throw new SorobanBudgetExceededError(estimatedFee, this._maxFeeBudget);
+    }
 
     // ── Build ──────────────────────────────────────────────────────────────
     const account = await rpcServer.getAccount(this._signerAddress);
     const builder = new TransactionBuilder(account, {
-      fee: String(Number(BASE_FEE) * this._queue.length), // scale fee by op count
+      fee: String(Number(BASE_FEE) * chunk.length), // scale fee by op count
       networkPassphrase: this._network,
     });
-    for (const entry of this._queue) {
+    for (const entry of chunk) {
       builder.addOperation(entry.operation);
     }
     const rawTx = builder.setTimeout(this._timeoutSecs).build();
@@ -176,8 +252,14 @@ export class TxBatcher {
       const errMsg = (sim as any).error;
       throw new Error(`TxBatcher simulation failed: ${errMsg}`);
     }
+    const simulationLedger = (sim as any).latestLedger ?? null;
+    const fee = estimateDynamicFee({
+      minResourceFee: (sim as any).minResourceFee,
+      inclusionFee: rawTx.fee,
+    });
 
     const preparedTx = rpc.assembleTransaction(rawTx, sim as any, this._network).build();
+    void fee;
 
     // ── Sign ───────────────────────────────────────────────────────────────
     const walletAny = this._wallet as any;
@@ -194,6 +276,12 @@ export class TxBatcher {
 
     // ── Submit ─────────────────────────────────────────────────────────────
     const signedTx = new Transaction(signedXdr, this._network);
+    const latest = await rpcServer.getLatestLedger();
+    if (simulationLedger != null && latest.sequence - simulationLedger > MAX_LEDGER_STALENESS) {
+      throw new Error(
+        `TxBatcher simulation ledger ${simulationLedger} is stale versus ${latest.sequence}`,
+      );
+    }
     const sendResp = await rpcServer.sendTransaction(signedTx);
     if ((sendResp as any).status === "ERROR") {
       throw new Error(
@@ -207,7 +295,8 @@ export class TxBatcher {
     for (let i = 0; i < POLL_MAX_ATTEMPTS; i++) {
       const txResult = await rpcServer.getTransaction(hash);
       if ((txResult as any).status === "SUCCESS") {
-        return buildFlushResult(hash, this._queue, txResult);
+        const result = buildFlushResult(hash, chunk, txResult);
+        return { ...result, estimatedFee };
       }
       if ((txResult as any).status === "FAILED") {
         throw new Error(`TxBatcher transaction failed (hash: ${hash})`);
@@ -216,6 +305,38 @@ export class TxBatcher {
     }
 
     throw new Error(`TxBatcher timed out waiting for confirmation (hash: ${hash})`);
+  }
+
+  async flushAll(): Promise<FlushResult[]> {
+    if (this._flushed) {
+      throw new Error("TxBatcher: flush() has already been called");
+    }
+    this._flushed = true;
+    if (this._queue.length === 0) {
+      return [{ hash: "", results: [], ok: true }];
+    }
+    if (this._maxFeeBudget === null || !this._estimateEntries) {
+      return [await this.flushChunk([...this._queue])];
+    }
+    // split by budget before build
+    const batches: BatchEntry[][] = [];
+    let current: BatchEntry[] = [];
+    for (const entry of this._queue) {
+      const candidate = [...current, entry];
+      const fee = estimateSorobanStorageBudget(this._estimateEntries(candidate)).transactionFee + Number(BASE_FEE) * Math.max(0, candidate.length - 1);
+      if (current.length > 0 && fee > this._maxFeeBudget) {
+        batches.push(current);
+        current = [entry];
+      } else {
+        current = candidate;
+      }
+    }
+    if (current.length) batches.push(current);
+    const out: FlushResult[] = [];
+    for (const batch of batches) {
+      out.push(await this.flushChunk(batch));
+    }
+    return out;
   }
 
   /**

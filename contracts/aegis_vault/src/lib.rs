@@ -15,8 +15,8 @@ mod treasury;
 use privacy::{BoundingBox, PrivacyError, PrivacyParams, TrackedZone, MAX_TRACKED_ZONES};
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, token, vec, Address, Bytes, BytesN, Env,
-    IntoVal, Symbol, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, vec, Address, Bytes,
+    BytesN, Env, IntoVal, Symbol, Vec,
 };
 
 /// 50 tokens at 7 decimals.
@@ -27,6 +27,8 @@ pub const DEFAULT_DAILY_LIMIT_STROOP: i128 = 10 * DEFAULT_PAYOUT_STROOP;
 pub const CAMPAIGN_INPUTS_LEN: usize = 160;
 /// 7 × 32-byte big-endian public inputs (…, recipient, nullifier).
 pub const PUBLIC_INPUTS_LEN: usize = 224;
+/// Reject verifier payloads larger than 1 MiB before invoking the verifier.
+pub const MAX_PROOF_BYTES: usize = 1024 * 1024;
 
 #[contracterror]
 #[repr(u32)]
@@ -51,6 +53,9 @@ pub enum VaultError {
     BoxTooSmall = 16,
     ZoneOverlapTooSmall = 17,
     ReentrantCall = 18,
+    ProofTooLarge = 19,
+    UnauthorizedDao = 20,
+    CascadeNotConfigured = 21,
 }
 
 #[derive(Clone)]
@@ -65,6 +70,22 @@ enum DataKey {
     Privacy,
     TrackedZones,
     ReentrancyLock,
+    EpochKey(u64),
+    ActiveEpoch,
+    RevokedCredential(BytesN<32>),
+    DaoContract,
+    EmergencyVault,
+}
+
+#[contractevent(topics = ["dao_grant_released"], data_format = "map")]
+pub struct DaoGrantReleasedEvent {
+    #[topic]
+    pub proposal_id: u64,
+    #[topic]
+    pub incident_id: u32,
+    pub asset: Address,
+    pub recipient: Address,
+    pub amount: i128,
 }
 
 fn get<T: soroban_sdk::TryFromVal<Env, soroban_sdk::Val>>(
@@ -224,6 +245,138 @@ impl AegisVault {
         Ok(())
     }
 
+    pub fn transfer_admin(
+        env: Env,
+        current_admin: Address,
+        new_admin: Address,
+    ) -> Result<(), VaultError> {
+        require_admin(&env, &current_admin)?;
+        env.storage().instance().set(&DataKey::Admin, &new_admin);
+        Ok(())
+    }
+
+    /// Admin: configure the authorized `helphone_dao` and downstream
+    /// `emergency_vault` contracts for ISP-021 grant cascades.
+    pub fn configure_cascade(
+        env: Env,
+        admin: Address,
+        dao_contract: Address,
+        emergency_vault: Address,
+    ) -> Result<(), VaultError> {
+        require_admin(&env, &admin)?;
+        env.storage().instance().set(&DataKey::DaoContract, &dao_contract);
+        env.storage().instance().set(&DataKey::EmergencyVault, &emergency_vault);
+        Ok(())
+    }
+
+    pub fn get_dao_contract(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::DaoContract)
+    }
+
+    pub fn get_emergency_vault(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::EmergencyVault)
+    }
+
+    /// Hop 2 of the grant cascade: invoked by `helphone_dao` to release treasury
+    /// reserves into `emergency_vault` and authorize an incident payout.
+    /// Preserves DAO caller auth, ZK/privacy gating when enabled, daily caps,
+    /// and reentrancy protection.
+    pub fn release_dao_grant(
+        env: Env,
+        dao: Address,
+        proposal_id: u64,
+        incident_id: u32,
+        asset: Address,
+        recipient: Address,
+        amount: i128,
+        public_inputs: Bytes,
+        proof_bytes: Bytes,
+    ) -> Result<i128, VaultError> {
+        with_reentrancy_guard(&env, || {
+            let expected_dao: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::DaoContract)
+                .ok_or(VaultError::CascadeNotConfigured)?;
+            if dao != expected_dao {
+                return Err(VaultError::UnauthorizedDao);
+            }
+            dao.require_auth();
+
+            if amount <= 0 {
+                return Err(VaultError::InvalidAmount);
+            }
+            if !treasury::is_registered(&env, &asset) {
+                return Err(VaultError::UnknownAsset);
+            }
+
+            // Preserve privacy/ZK gate: mandatory when privacy checks are enabled.
+            // A supplied proof is always verified; privacy-enabled cascades cannot
+            // skip the proof by sending empty bytes.
+            let params = privacy_params(&env);
+            if params.enabled && (public_inputs.is_empty() || proof_bytes.is_empty()) {
+                return Err(VaultError::VerificationFailed);
+            }
+            if params.enabled || !public_inputs.is_empty() || !proof_bytes.is_empty() {
+                if public_inputs.len() as usize != PUBLIC_INPUTS_LEN {
+                    return Err(VaultError::InvalidPublicInputs);
+                }
+                if proof_bytes.len() as usize > MAX_PROOF_BYTES {
+                    return Err(VaultError::ProofTooLarge);
+                }
+                let campaign_id: BytesN<32> = public_inputs.slice(128..160).try_into().unwrap();
+                check_zone_privacy(&env, &campaign_id, &public_inputs.slice(0..160))?;
+                let verifier: Address = get(&env, &DataKey::Verifier)?;
+                let ok: bool = env.invoke_contract(
+                    &verifier,
+                    &Symbol::new(&env, "verify_proof"),
+                    vec![&env, public_inputs.into_val(&env), proof_bytes.into_val(&env)],
+                );
+                if !ok {
+                    return Err(VaultError::VerificationFailed);
+                }
+            }
+
+            let emergency_vault: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::EmergencyVault)
+                .ok_or(VaultError::CascadeNotConfigured)?;
+
+            // Enforce daily disbursement cap & reserve balance before moving funds.
+            treasury::debit_disbursement(&env, &asset, amount)?;
+
+            let this = env.current_contract_address();
+            token::Client::new(&env, &asset).transfer(&this, &emergency_vault, &amount);
+
+            DaoGrantReleasedEvent {
+                proposal_id,
+                incident_id,
+                asset: asset.clone(),
+                recipient: recipient.clone(),
+                amount,
+            }
+            .publish(&env);
+
+            // Hop 3: invoke emergency_vault with `this` as authorized AegisVault invoker.
+            let _: soroban_sdk::Val = env.invoke_contract(
+                &emergency_vault,
+                &Symbol::new(&env, "authorize_incident_payout"),
+                vec![
+                    &env,
+                    this.into_val(&env),
+                    proposal_id.into_val(&env),
+                    incident_id.into_val(&env),
+                    asset.into_val(&env),
+                    recipient.into_val(&env),
+                    amount.into_val(&env),
+                ],
+            );
+
+            Ok(amount)
+        })
+    }
+
     pub fn payout_amount(env: Env) -> i128 {
         env.storage()
             .instance()
@@ -334,6 +487,9 @@ impl AegisVault {
             recipient.require_auth();
             if public_inputs.len() as usize != PUBLIC_INPUTS_LEN {
                 return Err(VaultError::InvalidPublicInputs);
+            }
+            if proof_bytes.len() as usize > MAX_PROOF_BYTES {
+                return Err(VaultError::ProofTooLarge);
             }
             let nullifier: BytesN<32> = public_inputs.slice(192..224).try_into().unwrap();
             let campaign_id: BytesN<32> = public_inputs.slice(128..160).try_into().unwrap();
@@ -480,6 +636,62 @@ impl AegisVault {
     /// Swaps are executed off-chain / by a DEX adapter; the vault never trades.
     pub fn rebalance_plan(env: Env, prices: Vec<i128>) -> Result<Vec<i128>, VaultError> {
         treasury::rebalance_plan(&env, prices)
+    }
+
+    pub fn rotate_epoch_key(
+        env: Env,
+        admin: Address,
+        epoch: u64,
+        key_commitment: BytesN<32>,
+    ) -> Result<(), VaultError> {
+        require_admin(&env, &admin)?;
+        let active: u64 = env.storage().instance().get(&DataKey::ActiveEpoch).unwrap_or(0);
+        if epoch <= active && env.storage().instance().has(&DataKey::ActiveEpoch) {
+            return Err(VaultError::InvalidAmount);
+        }
+        env.storage().instance().set(&DataKey::EpochKey(epoch), &key_commitment);
+        env.storage().instance().set(&DataKey::ActiveEpoch, &epoch);
+        Ok(())
+    }
+
+    pub fn revoke_credential(
+        env: Env,
+        admin: Address,
+        credential_hash: BytesN<32>,
+    ) -> Result<(), VaultError> {
+        require_admin(&env, &admin)?;
+        env.storage()
+            .persistent()
+            .set(&DataKey::RevokedCredential(credential_hash), &true);
+        Ok(())
+    }
+
+    pub fn verify_credential_proof(
+        env: Env,
+        proof: Bytes,
+        credential_hash: BytesN<32>,
+        epoch: u64,
+    ) -> Result<bool, VaultError> {
+        if proof.is_empty() {
+            return Err(VaultError::VerificationFailed);
+        }
+        if env
+            .storage()
+            .persistent()
+            .get(&DataKey::RevokedCredential(credential_hash))
+            .unwrap_or(false)
+        {
+            return Err(VaultError::VerificationFailed);
+        }
+        let active: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ActiveEpoch)
+            .ok_or(VaultError::NotInitialized)?;
+        if epoch != active || !env.storage().instance().has(&DataKey::EpochKey(epoch)) {
+            return Err(VaultError::VerificationFailed);
+        }
+        Ok(true)
     }
 }
 

@@ -84,3 +84,14 @@ What *is* measured is that an aggregated proof is **the same size as one inner p
 3. `Poseidon2::hash` is private in Noir 1.0.0-beta.9's stdlib, so the circuit uses an explicit width-4, rate-3 sponge.
 4. nargo 1.0.0-beta.9 resolves the outermost `Nargo.toml`, so packages under `circuits/` (the `aegis` package) fail with ``Selected package `aegis` was not found``. `build.sh` works around it.
 5. The comments in Noir sources must be ASCII.
+
+## Checkpoint submit-race companion
+
+The recursive-proof measurements above are independent from the checkpoint
+submission race simulation. Run `npm run spike:checkpoint-race -- --submit
+--kill-wallet-midflight --n 3` to exercise disconnect recovery and concurrent
+replay with deterministic in-memory Soroban/Horizon behavior. The harness does
+not submit to testnet or measure proving/network latency. Its output is
+appended to [checkpoint-submission-race.json](results/checkpoint-submission-race.json),
+leaving the original aggregation measurements in
+[zk-aggregation.json](results/zk-aggregation.json) intact.

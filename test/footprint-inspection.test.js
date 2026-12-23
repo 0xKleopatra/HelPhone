@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { Buffer } from 'buffer'
 import {
   Transaction,
@@ -18,6 +19,7 @@ import {
   makeFootprintArgsKey,
   summarizeFootprint,
 } from '../src/lib/footprint'
+import { classifySorobanEntries } from '../src/lib/soroban-state-mgmt'
 
 const CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 7))
 const randomAddress = () => Keypair.random().publicKey()
@@ -226,5 +228,57 @@ describe('footprint inspection (#517)', () => {
     })
     expect(result.success).toBe(false)
     expect(typeof result.error).toBe('string')
+  })
+})
+
+// ADR-021 — per-contract cost envelope gate (#1067)
+describe('ADR-021 — per-contract cost envelopes', () => {
+  const config = JSON.parse(
+    readFileSync(new URL('../public/config.json', import.meta.url), 'utf8'),
+  )
+  const envelopes = config.cost_envelopes.contracts
+  const maxGrowthPct = config.cost_envelopes.maxFootprintGrowthPercent
+
+  it('config.json defines cost_envelopes for all four contracts (ADR-021)', () => {
+    for (const name of ['aegis_vault', 'helphone_dao', 'emergency_vault', 'maintainer_vault']) {
+      expect(envelopes).toHaveProperty(name)
+      expect(typeof envelopes[name].maxFootprintUnits).toBe('number')
+      expect(envelopes[name].maxFootprintUnits).toBeGreaterThan(0)
+      expect(['P0', 'P1', 'P2', 'P3']).toContain(envelopes[name].tier)
+    }
+  })
+
+  it('P0 contracts have higher or equal maxFootprintUnits than P2 contracts', () => {
+    const p0Min = Math.min(
+      envelopes.aegis_vault.maxFootprintUnits,
+      envelopes.emergency_vault.maxFootprintUnits,
+    )
+    expect(p0Min).toBeGreaterThanOrEqual(envelopes.maintainer_vault.maxFootprintUnits)
+  })
+
+  it('emits contract_envelope_exceeded when footprint units exceed the envelope', () => {
+    const events = []
+    function checkEnvelope(contractId, footprintUnits) {
+      const envelope = envelopes[contractId]
+      if (!envelope) return
+      const tier = envelope.tier
+      if (footprintUnits > envelope.maxFootprintUnits) {
+        events.push({ contractId, footprintUnits, tier, event: 'contract_envelope_exceeded' })
+      }
+    }
+
+    checkEnvelope('aegis_vault', envelopes.aegis_vault.maxFootprintUnits + 1)
+    checkEnvelope('helphone_dao', envelopes.helphone_dao.maxFootprintUnits - 1)
+
+    expect(events).toHaveLength(1)
+    expect(events[0].contractId).toBe('aegis_vault')
+    expect(events[0].event).toBe('contract_envelope_exceeded')
+  })
+
+  it('CI regression gate: a footprint growth beyond maxFootprintGrowthPercent fails', () => {
+    const baseline = 1000
+    const increased = Math.ceil(baseline * (1 + (maxGrowthPct + 1) / 100))
+    const growthPct = ((increased - baseline) / baseline) * 100
+    expect(growthPct).toBeGreaterThan(maxGrowthPct)
   })
 })

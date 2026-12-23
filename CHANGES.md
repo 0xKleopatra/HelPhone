@@ -1,3 +1,29 @@
+# Changelog
+
+## 2026-12-18 — Prototype registry reconciled; eight modules deprecated (#1074, #1075)
+
+`docs/prototype-registry.json` now matches a fresh `npm run check:prototypes` run.
+
+- **Marked `wired`, each citing its integration:** `a11yMotion`, `assetManager`,
+  `bleRelay`, `crdtAdvanced`, `dispatchQueue`, `etaEstimate`, `htmlSanitizer`,
+  `mainThreadOptimization`, `memoryLeakFixes`, `powerManager`, `raceGate`,
+  `sessionKey`, `telemetryRedactor`, `server/db/indexOptimizer`, `server/db/partitioning`.
+- **`prototype-only`, linked to an open integration issue:** `bleStoreForward`
+  (#1120), `buildManifestIntegrity` (#1112), `field/statusCodes` (#1097),
+  `hydrationStore` (#1119), `keyBackup` and `passkey` (#1108), `keyRotation`
+  (#1107), `provers` (#1081), `radio/licensedKeyManager` (#1117), `routerConfig`
+  (#1098), `soroban-state-mgmt` (#1109), `syncManager` (#1111), `txBatcher`
+  (#1118), `vkManifest` (#1070), `webrtc` (#1106), `worker-manager` (#1110).
+- **Deprecated, to be removed after 2027-03-31:** `src/lib/ariaManager.ts`,
+  `audioAlert.ts`, `comboboxStore.ts`, `env.ts`, `focusTrap.js`,
+  `foldableScreen.ts`, `fontAssetSubsetting.ts` and `subscriptions.ts`.
+  None is imported by production code, so the bundle does not change. After
+  that date the gate fails until each module, its tests and its entry are
+  deleted (see `docs/prototype-registry.md#lifecycle`). To keep one, move it
+  back to `prototype-only` with an integration issue before then.
+
+---
+
 # Changes Made - dLng Strict Type Assertions Fix
 
 ## 🎯 Issue Resolved

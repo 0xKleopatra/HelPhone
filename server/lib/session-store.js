@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { getRedis } from './redis.js';
+import { getRedis } from './redis.ts';
 
 const SESSION_TTL_SECONDS = Number(process.env.SESSION_TTL_SECONDS || 60 * 60);
 const RENEW_WINDOW_SECONDS = Number(process.env.SESSION_RENEW_WINDOW_SECONDS || 10 * 60);

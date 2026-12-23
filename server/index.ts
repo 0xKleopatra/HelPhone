@@ -16,6 +16,7 @@ import {
 } from '@stellar/stellar-sdk'
 import { SorobanStateExporter, loadLatestSnapshot } from './indexer/exporter.js'
 import { authMiddleware } from './middleware/auth.js'
+import { requireUvTier } from './middleware/uvTier.js'
 import { createCspMiddleware, createHtmlHandler } from './middleware/csp.js'
 import {
   createHttp2PushMiddleware,
@@ -24,57 +25,100 @@ import {
 import { createPasskeyAuthRouter } from './routes/passkey-auth.js'
 import { createFederationRouter } from './routes/federation.js'
 import { createDispatchRouters } from './routes/dispatch.js'
+import { createDispatchPriorityMiddleware } from './middleware/dispatchPriority.js'
 import { syncRouter } from './routes/sync.js'
 import historyRouter from './routes/history.js'
+import { createDocsRouter } from './routes/docs.js'
+import { apiVersionMiddleware } from './middleware/apiVersion.ts'
+import { eventsRouter } from './routes/events.ts'
+import { attachTelemetryWebSocket } from './telemetry.js'
+import { zkRouter } from './routes/zk.js'
+import { createOGPreviewRouter } from './routes/ogPreview.js'
+import { createSupplyChainRouters } from './routes/supplyChainSecurity.js'
+import { getRedis } from './lib/redis.js'
+import { startIndexerBootstrap, getIndexerBootstrapStatus } from './bootstrap/indexer.ts'
+import { getPool } from './db/connection.ts'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const app = express()
 const PORT = process.env.PORT || 3001
 
-// Reuse TCP sockets across sequential requests (see middleware/keepAlive.ts)
-app.use(keepAliveMiddleware())
+export const { engine: chaosEngine, startup: chaosStartup } = mw.createChaos()
+export const deployManager = createDeployManager()
+const dispatch = createDispatchRouters()
 
-app.use(
-  cors({
-    origin: process.env.ALLOWED_ORIGINS
-      ? process.env.ALLOWED_ORIGINS.split(',')
-      : ['https://helphone.com', 'https://staging.helphone.com', 'http://localhost:3000'],
-    methods: ['GET', 'POST', 'OPTIONS'],
-    preflightContinue: false,
-    optionsSuccessStatus: 204,
+export const app = express()
+
+// Middleware order is intentional: probes remain available during overload,
+// while application routes run behind admission, whitelist, and rate controls.
+middleware.installCoreMiddleware(app)
+installProbeRoutes(app, { deployManager, dispatch })
+export const { whitelistStore } = middleware.installTrafficControls(app, { chaosEngine })
+installRealtimeRoutes(app)
+installSnapshotRoutes(app)
+installFeatureRoutes(app, { dispatch })
+installFrontend(app)
+app.use(middleware.errorHandler)
+
+export function startServer() {
+  const background = process.env.NODE_ENV !== 'test'
+  const stopReload = startRuntimeConfigReload()
+  void runStartupMigrations()
+
+  const server = createServer(app)
+  const realtime = attachRealtime(server, { deployManager })
+  let stopSnapshots = () => {}
+  let stopMaintenance = () => {}
+
+  applyKeepAliveTuning(server)
+  server.listen(PORT, () => {
+    console.log(`HelPhone server ${process.pid} on http://localhost:${PORT}`)
+    if (!background) return
+
+    stopMaintenance = startDatabaseMaintenance()
+    stopSnapshots = startSnapshotCron()
+    void ensureProver().catch((err) => console.error('[prover] Init failed:', err))
+
+    if (process.env.DATABASE_URL) {
+      void startIndexerBootstrap({
+        rpcUrl: process.env.SOROBAN_RPC_URL || RPC_URL,
+        networkPassphrase:
+          process.env.SOROBAN_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015',
+        contractId: process.env.INDEXER_CONTRACT_ID || CONTRACT_ID,
+        pollIntervalMs: Number(process.env.INDEXER_POLL_INTERVAL_MS || 15_000),
+        renewalIntervalMs: Number(process.env.INDEXER_RENEWAL_INTERVAL_MS || 60_000),
+        renewalContractIds: (process.env.INDEXER_RENEWAL_CONTRACT_IDS || process.env.INDEXER_CONTRACT_ID || CONTRACT_ID)
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean),
+        rentEnvelopeMaxStroops: Number(process.env.INDEXER_RENT_ENVELOPE_MAX_STROOPS || 0),
+        dbPool: getPool(),
+      }).catch((err) => console.error('[bootstrap.indexer] failed to start', err))
+    }
   })
-)
-app.use(createCspMiddleware())
-app.use(express.json({ limit: '1mb' }))
 
-// Behind a proxy (Render), req.ip is the proxy unless TRUST_PROXY is set to the
-// number of hops (e.g. "1"); whitelist matching and rate limiting both use it.
-if (process.env.TRUST_PROXY) {
-  const hops = Number(process.env.TRUST_PROXY)
-  app.set('trust proxy', Number.isNaN(hops) ? process.env.TRUST_PROXY : hops)
+  registerShutdown({
+    server,
+    deployManager,
+    steps: [
+      {
+        name: 'timers',
+        run: () => {
+          stopReload()
+          stopSnapshots()
+          stopMaintenance()
+        },
+      },
+      { name: 'indexer', run: () => stopIndexerBootstrap() },
+      { name: 'realtime', run: () => realtime.close() },
+      { name: 'telemetry', run: () => shutdownTelemetry() },
+    ],
+  })
+
+  return server
 }
 
-// Verified emergency-service subnets / API keys bypass rate limiting. The
-// whitelist must run before the limiter, which honours `req.bypassRateLimit`.
-export const whitelistStore = createWhitelistStore(createDefaultRedisClient())
-const whitelist = createWhitelistMiddleware(whitelistStore)
-app.use(whitelist)
-app.use(
-  '/admin/whitelist',
-  createWhitelistAdminRouter({
-    store: whitelistStore,
-    adminToken: process.env.WHITELIST_ADMIN_TOKEN,
-    onChange: () => whitelist.invalidate(),
-  })
-)
-if (process.env.NODE_ENV !== 'test') app.use(generalLimiter)
-app.use('/api/auth/passkey', createPasskeyAuthRouter())
-const dispatchRouters = createDispatchRouters()
-app.use('/api/dispatch', dispatchRouters.api)
-app.use('/metrics', dispatchRouters.metrics)
-app.use('/api/sync', syncRouter)
-app.use('/api/history', historyRouter)
-app.use('/api/federation', createFederationRouter())
+const { api: supplyChainApi, metrics: supplyChainMetrics } = createSupplyChainRouters()
+app.use('/api/supply-chain', apiVersionMiddleware('v1'), supplyChainApi)
+app.use('/metrics/security', supplyChainMetrics)
 
 const stateExporter = new SorobanStateExporter()
 
@@ -83,8 +127,21 @@ app.get('/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok', server: 'helphone-indexer-server', timestamp: new Date().toISOString() })
 })
 
-app.get('/zk/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ready', ready: true })
+app.get('/readyz', (_req: Request, res: Response) => {
+  const indexer = getIndexerBootstrapStatus()
+  const ready = !indexer.renewalSuspended
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ready' : 'not_ready',
+    indexer: {
+      leader: indexer.leader,
+      lastIndexedLedger: indexer.lastIndexedLedger,
+      lastLagSeconds: indexer.lastLagSeconds,
+      renewalSuspended: indexer.renewalSuspended,
+      renewalLastRunAt: indexer.renewalLastRunAt,
+      renewalSpentStroops: indexer.renewalSpentStroops,
+    },
+    timestamp: new Date().toISOString(),
+  })
 })
 
 // Soroban State Export Endpoints
@@ -110,7 +167,8 @@ app.get('/api/state/snapshots/latest', (_req: Request, res: Response) => {
 })
 
 // Secure Authenticated Endpoint Example using Cryptographic Auth Middleware
-app.post('/api/protected/action', authMiddleware, (req: Request, res: Response) => {
+// #924 / ADR-026: a sensitive action needs a UV-verified passkey session.
+app.post('/api/protected/action', authMiddleware, requireUvTier, (req: Request, res: Response) => {
   res.json({ success: true, message: 'Authenticated payload verified successfully', user: (req as any).authenticatedUser })
 })
 
@@ -150,6 +208,24 @@ if (process.env.NODE_ENV !== 'test') {
     // Off-peak VACUUM ANALYZE / REINDEX CONCURRENTLY (opt-in: DB_MAINTENANCE_ENABLED=true)
     if (getMaintenanceConfig().enabled) startMaintenanceScheduler()
     scheduleStateBackup()
+
+    // #1114: start indexer daemon, backfill and rent renewer from bootstrap.
+    if (process.env.SOROBAN_RPC_URL && process.env.INDEXER_CONTRACT_ID && process.env.DATABASE_URL) {
+      void startIndexerBootstrap({
+        rpcUrl: process.env.SOROBAN_RPC_URL,
+        networkPassphrase: process.env.SOROBAN_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015',
+        contractId: process.env.INDEXER_CONTRACT_ID,
+        pollIntervalMs: Number(process.env.INDEXER_POLL_INTERVAL_MS || 15_000),
+        renewalIntervalMs: Number(process.env.INDEXER_RENEWAL_INTERVAL_MS || 60_000),
+        renewalContractIds: (process.env.INDEXER_RENEWAL_CONTRACT_IDS || process.env.INDEXER_CONTRACT_ID)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        rentEnvelopeMaxStroops: Number(process.env.INDEXER_RENT_ENVELOPE_MAX_STROOPS || 0),
+        dbPool: getPool() as unknown as { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> },
+      } as any).catch((err) => console.error('[bootstrap.indexer] failed to start', err))
+    }
   })
+  attachTelemetryWebSocket(server)
   applyKeepAliveTuning(server)
 }

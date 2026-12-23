@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, jest } from "@jest/globals";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { PowerManager, PresenceState, ThermalState, LocationSamplingTier } from "../src/lib/powerManager.js";
 
 describe("ISP-096: 12-Hour Shift Battery & Thermal Management Engine", () => {
@@ -132,6 +132,181 @@ describe("ISP-096: 12-Hour Shift Battery & Thermal Management Engine", () => {
       }
       // With random jitter up to 4500ms, distinct values should be high
       expect(delays.size).toBeGreaterThan(10);
+    });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #1105: Wired integration fixture
+// Tests the new methods added to wire PowerManager into field-responder mode:
+//   - getThermalStateForTemp(): maps °C to ThermalState tiers
+//   - buildTelemetryEvent():    anonymised fleet telemetry (no location)
+//   - proofGate integration:    tier-changes observable via samplingTier
+//   - Doze grace:               DOZE_SUSPECTED prevents stale marking
+//   - 42 °C simulation:         defer + UI notice path
+// ─────────────────────────────────────────────────────────────────────────────
+describe("#1105: Wired integration — field-responder power manager", () => {
+  let mgr;
+
+  beforeEach(() => {
+    mgr = new PowerManager();
+  });
+
+  afterEach(() => {
+    mgr.releaseWakelock();
+  });
+
+  // ── AC-1: Sampling tier changes are observable when crossing the geofence ──
+
+  describe("Sampling tier transitions (AC-1)", () => {
+    it("transitions ON_SCENE → EN_ROUTE → STATIONARY as distance and velocity change", () => {
+      // Responder arrives at incident (< 100 m)
+      const onScene = mgr.resolveSamplingTier(80, 1.2);
+      expect(onScene).toEqual(LocationSamplingTier.ON_SCENE);
+      expect(onScene.intervalMs).toBe(1000);
+
+      // Responder moves away while still moving (en-route)
+      const enRoute = mgr.resolveSamplingTier(300, 5.0);
+      expect(enRoute).toEqual(LocationSamplingTier.EN_ROUTE);
+      expect(enRoute.intervalMs).toBe(20000);
+
+      // Responder stops at staging area (> 100 m, low velocity)
+      const stationary = mgr.resolveSamplingTier(500, 0.3);
+      expect(stationary).toEqual(LocationSamplingTier.STATIONARY);
+      expect(stationary.intervalMs).toBe(60000);
+    });
+
+    it("resolves ON_SCENE at exactly the 100 m boundary regardless of velocity", () => {
+      // Edge: exactly 100 m with high velocity should still be ON_SCENE
+      const tier = mgr.resolveSamplingTier(100, 15);
+      expect(tier).toEqual(LocationSamplingTier.ON_SCENE);
+    });
+
+    it("resolves STATIONARY when velocity is exactly at the 0.5 m/s boundary", () => {
+      // 0.49 m/s is below threshold → STATIONARY when far from incident
+      const tier = mgr.resolveSamplingTier(1000, 0.49);
+      expect(tier).toEqual(LocationSamplingTier.STATIONARY);
+    });
+  });
+
+  // ── AC-2: Doze does not mark an active responder stale ───────────────────
+
+  describe("Doze presence grace period (AC-2)", () => {
+    const now = 1_700_000_000_000;
+
+    it("holds DOZE_SUSPECTED for the full grace window without marking OFFLINE", () => {
+      // 1 minute — transitions from ACTIVE to DOZE_SUSPECTED
+      expect(mgr.evaluatePresenceState(now - 61_000, now)).toBe(PresenceState.DOZE_SUSPECTED);
+      // 29 minutes — still DOZE_SUSPECTED (not yet OFFLINE)
+      expect(mgr.evaluatePresenceState(now - 29 * 60_000, now)).toBe(PresenceState.DOZE_SUSPECTED);
+    });
+
+    it("only marks OFFLINE after the full 30-minute timeout", () => {
+      expect(mgr.evaluatePresenceState(now - 30 * 60_000 - 1, now)).toBe(PresenceState.OFFLINE);
+    });
+
+    it("snaps back to ACTIVE immediately on a fresh heartbeat", () => {
+      // After being DOZE_SUSPECTED, a new heartbeat within 60 s clears it.
+      expect(mgr.evaluatePresenceState(now - 10_000, now)).toBe(PresenceState.ACTIVE);
+    });
+  });
+
+  // ── AC-3: 42 °C device defers proving and shows a UI notice path ─────────
+
+  describe("Thermal gate at 42 °C (AC-3)", () => {
+    it("maps 42 °C to ThermalState.SERIOUS", () => {
+      expect(mgr.getThermalStateForTemp(42)).toBe(ThermalState.SERIOUS);
+    });
+
+    it("maps 45 °C to ThermalState.CRITICAL", () => {
+      expect(mgr.getThermalStateForTemp(45)).toBe(ThermalState.CRITICAL);
+    });
+
+    it("maps 39 °C to ThermalState.FAIR (proving still allowed)", () => {
+      expect(mgr.getThermalStateForTemp(39)).toBe(ThermalState.FAIR);
+    });
+
+    it("maps 35 °C to ThermalState.NOMINAL", () => {
+      expect(mgr.getThermalStateForTemp(35)).toBe(ThermalState.NOMINAL);
+    });
+
+    it("defers proof execution at 42 °C and queues the deferral", () => {
+      const thermalState = mgr.getThermalStateForTemp(42); // SERIOUS
+      const result = mgr.evaluateProofExecution("epoch_field_001", thermalState);
+
+      expect(result.deferred).toBe(true);
+      expect(result.action).toBe("DEFERRED_THERMAL_PROTECTION");
+      expect(result.reason).toMatch(/SERIOUS/);
+      expect(mgr.deferredProofQueue).toHaveLength(1);
+      expect(mgr.deferredProofQueue[0].epoch).toBe("epoch_field_001");
+    });
+
+    it("does not defer proof execution at 39 °C (FAIR state)", () => {
+      const thermalState = mgr.getThermalStateForTemp(39); // FAIR
+      const result = mgr.evaluateProofExecution("epoch_field_002", thermalState);
+
+      expect(result.deferred).toBe(false);
+      expect(result.action).toBe("EXECUTE_IMMEDIATELY");
+    });
+
+    it("serves cached proof at 42 °C without deferring (epoch-cache reuse)", () => {
+      mgr.recordCachedProof("epoch_field_hot", { zkProof: "0xcafebabe", verified: true });
+      const thermalState = mgr.getThermalStateForTemp(42);
+      const result = mgr.evaluateProofExecution("epoch_field_hot", thermalState);
+
+      expect(result.action).toBe("SERVE_FROM_CACHE");
+      expect(result.deferred).toBe(false);
+      expect(result.proof.zkProof).toBe("0xcafebabe");
+      // No new entry in the deferred queue — served from cache, not queued
+      expect(mgr.deferredProofQueue).toHaveLength(0);
+    });
+  });
+
+  // ── Telemetry event builder (no exact location) ───────────────────────────
+
+  describe("Fleet telemetry emission (issue #1105)", () => {
+    it("builds a telemetry event with tier, thermal state and geofence — no lat/lng", () => {
+      const event = mgr.buildTelemetryEvent({
+        samplingTier: "high",
+        thermalState: ThermalState.SERIOUS,
+        batteryLevel: 0.72,
+        insideGeofence: true,
+      });
+
+      expect(event.event).toBe("field_power_telemetry");
+      expect(event.samplingTier).toBe("high");
+      expect(event.thermalState).toBe(ThermalState.SERIOUS);
+      expect(event.batteryLevel).toBe(0.72);
+      expect(event.insideGeofence).toBe(true);
+      expect(event.ts).toBeGreaterThan(0);
+      // Exact coordinates must never appear in fleet telemetry.
+      expect(event).not.toHaveProperty("lat");
+      expect(event).not.toHaveProperty("lng");
+    });
+
+    it("allows null battery level when Battery Status API is unavailable", () => {
+      const event = mgr.buildTelemetryEvent({
+        samplingTier: "balanced",
+        thermalState: ThermalState.NOMINAL,
+        batteryLevel: null,
+        insideGeofence: null,
+      });
+
+      expect(event.batteryLevel).toBeNull();
+      expect(event.insideGeofence).toBeNull();
+    });
+  });
+
+  // ── Wakelock integration ──────────────────────────────────────────────────
+
+  describe("Transient wakelock for dispatch alerts", () => {
+    it("acquires and auto-cancels a wakelock within the 5 s budget", () => {
+      const lock = mgr.acquireTransientWakelock(5000);
+      expect(lock.acquired).toBe(true);
+      expect(lock.maxHoldMs).toBe(5000);
+      expect(mgr.hasActiveWakelock()).toBe(true);
+      mgr.releaseWakelock();
+      expect(mgr.hasActiveWakelock()).toBe(false);
     });
   });
 });

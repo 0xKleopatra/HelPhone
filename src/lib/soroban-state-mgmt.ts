@@ -16,9 +16,111 @@ export interface StateMetrics {
 interface StateEntry {
   key: string
   size: number
+  value?: unknown
   createdAt: number
   lastAccessAt: number
   accessCount: number
+}
+
+export type StorageDurability = 'instance' | 'persistent' | 'temporary'
+
+export interface SorobanCostEntry {
+  key: string
+  durability: StorageDurability
+  bytes: number
+  ageLedgers: number
+  accessCount: number
+  rentUnits: number
+  subsidyRemaining: number
+  priorityScore: number
+  renewable: boolean
+}
+
+export interface SorobanCostSummary {
+  generatedAt: string
+  totalEntries: number
+  totalBytes: number
+  totalRentUnits: number
+  exhaustedSubsidyEntries: number
+  highValueEntries: number
+  entries: SorobanCostEntry[]
+}
+
+const DURABILITY_MULTIPLIER: Record<StorageDurability, number> = {
+  persistent: 4,
+  instance: 2,
+  temporary: 1,
+}
+
+function durabilityWeight(durability: StorageDurability): number {
+  return DURABILITY_MULTIPLIER[durability] ?? 1
+}
+
+function entryBytes(value: unknown): number {
+  try {
+    const raw = typeof value === 'string' ? value : JSON.stringify(value)
+    return new TextEncoder().encode(raw ?? '').length
+  } catch {
+    return 0
+  }
+}
+
+export function classifySorobanEntries(
+  entries: Array<{
+    key: string
+    val?: unknown
+    durability?: StorageDurability
+    lastModifiedLedgerSeq?: number
+  }>,
+  options: {
+    currentLedger?: number
+    rentBudgetUnits?: number
+    accessCounts?: Record<string, number>
+  } = {}
+): SorobanCostSummary {
+  const currentLedger = options.currentLedger ?? 0
+  const accessCounts = options.accessCounts ?? {}
+  const ranked = entries
+    .filter((e) => e && typeof e.key === 'string')
+    .map((entry) => {
+      const durability = (entry.durability ?? 'persistent') as StorageDurability
+      const bytes = Math.max(1, entryBytes(entry.val))
+      const ageLedgers = Math.max(0, currentLedger - (entry.lastModifiedLedgerSeq ?? currentLedger))
+      const accessCount = Math.max(0, accessCounts[entry.key] ?? 0)
+      const rentUnits = bytes * durabilityWeight(durability)
+      const valueScore = accessCount * 10 + durabilityWeight(durability) * 100
+      return { key: entry.key, durability, bytes, ageLedgers, accessCount, rentUnits, valueScore }
+    })
+    .sort((a, b) => b.valueScore - a.valueScore || b.rentUnits - a.rentUnits || a.key.localeCompare(b.key))
+
+  let remaining = Math.max(0, options.rentBudgetUnits ?? ranked.reduce((s, e) => s + e.rentUnits, 0))
+  const costEntries: SorobanCostEntry[] = ranked.map((entry) => {
+    const subsidyRemaining = Math.max(0, remaining)
+    const renewable = remaining >= entry.rentUnits && entry.durability !== 'temporary'
+    if (renewable) remaining -= entry.rentUnits
+    else if (entry.durability !== 'temporary') remaining = 0
+    return {
+      key: entry.key,
+      durability: entry.durability,
+      bytes: entry.bytes,
+      ageLedgers: entry.ageLedgers,
+      accessCount: entry.accessCount,
+      rentUnits: entry.rentUnits,
+      subsidyRemaining,
+      priorityScore: entry.valueScore,
+      renewable,
+    }
+  })
+
+  return {
+    generatedAt: new Date().toISOString(),
+    totalEntries: costEntries.length,
+    totalBytes: costEntries.reduce((s, e) => s + e.bytes, 0),
+    totalRentUnits: costEntries.reduce((s, e) => s + e.rentUnits, 0),
+    exhaustedSubsidyEntries: costEntries.filter((e) => !e.renewable).length,
+    highValueEntries: costEntries.filter((e) => e.priorityScore >= 200).length,
+    entries: costEntries,
+  }
 }
 
 /**
@@ -40,19 +142,13 @@ export class SorobanStateManager {
 
   async readState(key: string): Promise<unknown> {
     const startTime = Date.now()
-
-    try {
-      const entry = this.entries.get(key)
-      if (entry) {
-        entry.lastAccessAt = Date.now()
-        entry.accessCount++
-      }
-
-      trackSorobanState('read', entry?.size || 0, Date.now() - startTime)
-      return entry?.value
-    } catch (error) {
-      throw error
+    const entry = this.entries.get(key)
+    if (entry) {
+      entry.lastAccessAt = Date.now()
+      entry.accessCount++
     }
+    trackSorobanState('read', entry?.size || 0, Date.now() - startTime)
+    return entry?.value
   }
 
   async writeState(key: string, value: unknown, size: number): Promise<void> {
@@ -73,9 +169,10 @@ export class SorobanStateManager {
       this.entries.set(key, {
         key,
         size,
+        value,
         createdAt: Date.now(),
         lastAccessAt: Date.now(),
-        accessCount: 0,
+        accessCount: entry?.accessCount ?? 0,
       })
 
       this.metrics.totalSize += size
@@ -176,12 +273,27 @@ export class SorobanStateManager {
    * Get current state metrics for monitoring
    */
   getMetrics(): StateMetrics {
+    const ages = Array.from(this.entries.values()).map((e) => Date.now() - e.createdAt)
     return {
       ...this.metrics,
-      archiveAge: Math.max(
-        ...Array.from(this.entries.values()).map((e) => Date.now() - e.createdAt)
-      ),
+      archiveAge: ages.length ? Math.max(...ages) : 0,
     }
+  }
+
+  getCostSummary(currentLedger = 0, rentBudgetUnits?: number): SorobanCostSummary {
+    return classifySorobanEntries(
+      Array.from(this.entries.values()).map((entry) => ({
+        key: entry.key,
+        val: entry.value,
+        durability: 'persistent' as StorageDurability,
+        lastModifiedLedgerSeq: currentLedger,
+      })),
+      {
+        currentLedger,
+        rentBudgetUnits,
+        accessCounts: Object.fromEntries(Array.from(this.entries.values()).map((e) => [e.key, e.accessCount])),
+      }
+    )
   }
 
   /**

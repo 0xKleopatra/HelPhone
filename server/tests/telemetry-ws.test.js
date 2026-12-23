@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
-import { requestMetrics, renderMetrics, resetMetrics } from "../middleware/metrics.js";
+import { requestMetrics, renderMetrics, resetMetrics } from "../middleware/metrics.ts";
 import { connectEventBus, publishContractEvent } from "../lib/redisPubSub.js";
 import { attachWebSocketRelay } from "../routes/wsCluster.js";
 
@@ -49,6 +49,12 @@ test("WebSocket relay applies topic and tenant filters and emits health heartbea
       messages.filter((message) => message.type === "contract-event").map((message) => message.id),
       ["event-match"],
     );
+    const delivered = messages.find((message) => message.id === "event-match");
+    assert.equal(delivered.sequence, 3);
+    socket.send(JSON.stringify({ type: "resume", after: 2 }));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(messages.some((message) => message.type === "resumed" && message.latest === 3));
+    assert.equal(messages.filter((message) => message.id === "event-match").length, 2);
   } finally {
     socket.close();
     await relay.close();

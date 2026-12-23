@@ -1,0 +1,42 @@
+{
+  "contracts": {
+    "helphone_dao": "CDAOFIXTURE0000000000000000000000000000000000000000001",
+    "aegis_vault": "CAEGISFIXTURE000000000000000000000000000000000000000001",
+    "emergency_vault": "CEMERGFIXTURE00000000000000000000000000000000000000001",
+    "maintainer_vault": "CMAINTFIXTURE0000000000000000000000000000000000000001"
+  },
+  "events": [
+    {
+      "ledgerSequence": 5001,
+      "transactionHash": "cascade-tx-1",
+      "eventIndex": 0,
+      "contractId": "CDAOFIXTURE0000000000000000000000000000000000000000001",
+      "topics": ["grant_cascade"],
+      "data": { "proposal_id": 7, "incident_id": 3 }
+    },
+    {
+      "ledgerSequence": 5001,
+      "transactionHash": "cascade-tx-1",
+      "eventIndex": 1,
+      "contractId": "CAEGISFIXTURE000000000000000000000000000000000000000001",
+      "topics": ["dao_grant_released"],
+      "data": { "proposal_id": 7, "incident_id": 3, "amount": 1000 }
+    },
+    {
+      "ledgerSequence": 5001,
+      "transactionHash": "cascade-tx-1",
+      "eventIndex": 2,
+      "contractId": "CEMERGFIXTURE00000000000000000000000000000000000000001",
+      "topics": ["incident_payout"],
+      "data": { "proposal_id": 7, "incident_id": 3 }
+    },
+    {
+      "ledgerSequence": 5001,
+      "transactionHash": "cascade-tx-1",
+      "eventIndex": 3,
+      "contractId": "CMAINTFIXTURE0000000000000000000000000000000000000001",
+      "topics": ["maintainer_fee"],
+      "data": { "fee": 10 }
+    }
+  ]
+}

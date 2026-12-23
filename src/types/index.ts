@@ -71,6 +71,9 @@ export interface LocationProof {
   publicInputsBytes: Uint8Array
   publicInputsPrefix: Uint8Array
   nullifier: string
+  dispatchUuid?: string
+  idempotencyKey?: string
+  recordIdempotencyKey?: string
   zone: ProofZone
   publicInputs?: unknown
 }
@@ -96,7 +99,7 @@ export interface ZkCheckpoint {
 }
 
 /** All possible status values for the ZK proof pipeline. */
-export type ZkStatus = 'idle' | 'proving' | 'proved' | 'recording' | 'recorded' | 'error'
+export type ZkStatus = 'idle' | 'proving' | 'proved' | 'recording' | 'submitted-pending' | 'recorded' | 'error'
 
 /** Shape of the zkReducer state. */
 export interface ZkState {
@@ -185,9 +188,26 @@ export interface DaoProposalSummary {
 }
 
 // --- Feature Flags Subsystem ---
+export type CanaryStage = 'off' | 'canary_10' | 'canary_50' | 'ga_100'
+
+export interface FlagAuditEvent {
+  timestamp: string
+  flagKey: string
+  actor: string
+  reason: string
+  fromStage: CanaryStage
+  toStage: CanaryStage
+  pinsAligned?: boolean
+}
+
 export interface FeatureFlagRuleset {
   enabled: boolean
   rolloutPercentage?: number
+  generation?: number
+  owner?: string
+  expiresAt?: string
+  canaryStage?: CanaryStage
+  requiresPinAlignment?: boolean
   targets?: {
     roles?: string[]
     environments?: string[]
@@ -200,6 +220,7 @@ export interface FeatureFlagConfig {
   version: string
   updatedAt?: string
   flags: Record<string, FeatureFlagRuleset>
+  auditLog?: FlagAuditEvent[]
 }
 
 export interface UserContext {
@@ -545,6 +566,8 @@ export interface EndpointHealth {
   lastCheckedAt: number | null;
   active: boolean;
   primary: boolean;
+  /** Class of the latest consecutive failure; `ipv6-nat64` marks IPv6-only bearers (#928). */
+  failureClass?: 'timeout' | 'http' | 'unhealthy' | 'ipv6-nat64' | 'network' | null;
 }
 
 export interface RpcHealthSnapshot {

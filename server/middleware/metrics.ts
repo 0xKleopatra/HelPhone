@@ -61,8 +61,18 @@ export function renderPrometheus(families: MetricFamily[]): string {
   return lines.join('\n') + '\n'
 }
 
+/** Render the process-local HTTP, indexer, duration, and cache families. */
+export function renderMetrics(): string {
+  return renderPrometheus([
+    httpRequestFamily(),
+    ...durationFamilies(),
+    ...indexerBootstrapMetricFamilies(),
+    ...cacheMetricFamilies(),
+  ])
+}
+
 // ── HTTP request counters ─────────────────────────────────────────────────────
-// Scoped per process; under the cluster in server/index.js each worker reports
+// Scoped per process; under the cluster (server/bootstrap/cluster.ts) each worker reports
 // its own counts, which Prometheus sums across scrape targets.
 
 const requestCounts = new Map<string, number>()
@@ -130,6 +140,53 @@ export function httpRequestFamily(): MetricFamily {
   }
 }
 
+export interface IndexerBootstrapMetrics {
+  leader: boolean
+  lastLagSeconds: number | null
+  renewalSuspended: boolean
+  renewalSpentStroops: number
+}
+
+let indexerBootstrapMetrics: IndexerBootstrapMetrics = {
+  leader: false,
+  lastLagSeconds: null,
+  renewalSuspended: false,
+  renewalSpentStroops: 0,
+}
+
+export function setIndexerBootstrapMetrics(next: IndexerBootstrapMetrics): void {
+  indexerBootstrapMetrics = { ...next }
+}
+
+export function indexerBootstrapMetricFamilies(): MetricFamily[] {
+  return [
+    {
+      name: 'helphone_indexer_leader',
+      help: '1 when this replica holds the indexer leader lock.',
+      type: 'gauge',
+      samples: [{ value: indexerBootstrapMetrics.leader ? 1 : 0 }],
+    },
+    {
+      name: 'helphone_indexer_lag_seconds',
+      help: 'Last observed indexer lag in seconds.',
+      type: 'gauge',
+      samples: [{ value: indexerBootstrapMetrics.lastLagSeconds ?? -1 }],
+    },
+    {
+      name: 'helphone_indexer_renewal_suspended',
+      help: '1 when rent renewal is suspended because the cost envelope was exceeded.',
+      type: 'gauge',
+      samples: [{ value: indexerBootstrapMetrics.renewalSuspended ? 1 : 0 }],
+    },
+    {
+      name: 'helphone_indexer_renewal_spent_stroops',
+      help: 'Total stroops spent on rent renewal by this bootstrap process.',
+      type: 'gauge',
+      samples: [{ value: indexerBootstrapMetrics.renewalSpentStroops }],
+    },
+  ]
+}
+
 export function durationFamilies(): MetricFamily[] {
   const families = new Map<string, MetricFamily>()
   for (const [key, entry] of durations) {
@@ -172,4 +229,52 @@ export async function measureDuration<T>(name: string, labels: Labels, operation
 export function resetRequestMetrics(): void {
   requestCounts.clear()
   durations.clear()
+}
+
+// ── ADR-024 route/matrix cache metrics ───────────────────────────────────────
+// Counters are incremented by the route cache layer (src/lib/routeCache.ts)
+// and read here for Prometheus exposition (issues #1063, #1065).
+
+const cacheCounters = new Map<string, number>()
+
+/** Increment a named ADR-024 cache counter by delta (default 1). */
+export function incrementCacheCounter(
+  name: 'hit' | 'miss' | 'eviction' | 'quota_rejection' | 'stale_snapshot' | 'closure_invalidation',
+  labels: { tenant: string; endpoint: string },
+  delta = 1,
+): void {
+  const key = `${name}\u0000${labels.tenant}\u0000${labels.endpoint}`
+  cacheCounters.set(key, (cacheCounters.get(key) ?? 0) + delta)
+}
+
+export function cacheMetricFamilies(): MetricFamily[] {
+  const metricMeta: Record<string, string> = {
+    hit: 'Route cache hits (ADR-024).',
+    miss: 'Route cache misses (ADR-024).',
+    eviction: 'Route cache evictions (ADR-024).',
+    quota_rejection: 'Requests rejected by token-bucket quota (ADR-024).',
+    stale_snapshot: 'Cache entries discarded due to snapshot/policy version mismatch (ADR-024).',
+    closure_invalidation: 'Cache entries invalidated by a closure/maintenance overlay (ADR-024).',
+  }
+  const families = new Map<string, MetricFamily>()
+  for (const [key, value] of cacheCounters) {
+    const [name, tenant, endpoint] = key.split('\u0000')
+    const metricName = `helphone_route_cache_${name}_total`
+    let family = families.get(metricName)
+    if (!family) {
+      family = {
+        name: metricName,
+        help: metricMeta[name] ?? `Route cache ${name} counter.`,
+        type: 'counter',
+        samples: [],
+      }
+      families.set(metricName, family)
+    }
+    family.samples.push({ labels: { tenant, endpoint }, value })
+  }
+  return [...families.values()]
+}
+
+export function resetCacheMetrics(): void {
+  cacheCounters.clear()
 }

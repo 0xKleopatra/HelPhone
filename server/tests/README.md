@@ -6,7 +6,7 @@ proof generation) and is therefore the one most likely to bottleneck under concu
 load, unlike the lightweight `/api/*` routes.
 
 The relevant file named in the original issue was `/prove`; the actual route
-(`server/index.js`) is `/zk/prove` — this script targets the real one.
+(`server/bootstrap/routes.ts`) is `/zk/prove` — this script targets the real one.
 
 ## Running it
 

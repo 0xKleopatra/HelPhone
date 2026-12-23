@@ -50,34 +50,59 @@ mod test {
     use super::*;
     use soroban_sdk::testutils::Address as _;
 
+    struct Fixture {
+        env: Env,
+        contract_id: Address,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let env = Env::default();
+            let admin = Address::generate(&env);
+            let contract_id = env.register(crate::HelPhone, (admin,));
+            Self { env, contract_id }
+        }
+
+        fn get(&self, account: &Address) -> u64 {
+            self.env
+                .as_contract(&self.contract_id, || get_nonce(&self.env, account))
+        }
+
+        fn consume(&self, account: &Address, nonce: u64) -> Result<(), NonceError> {
+            self.env.as_contract(&self.contract_id, || {
+                consume_nonce(&self.env, account, nonce)
+            })
+        }
+    }
+
     #[test]
     fn first_nonce_is_zero() {
-        let env = Env::default();
-        let account = Address::generate(&env);
-        assert_eq!(get_nonce(&env, &account), 0);
+        let fixture = Fixture::new();
+        let account = Address::generate(&fixture.env);
+        assert_eq!(fixture.get(&account), 0);
     }
 
     #[test]
     fn sequential_nonces_succeed() {
-        let env = Env::default();
-        let account = Address::generate(&env);
-        assert!(consume_nonce(&env, &account, 0).is_ok());
-        assert!(consume_nonce(&env, &account, 1).is_ok());
-        assert_eq!(get_nonce(&env, &account), 2);
+        let fixture = Fixture::new();
+        let account = Address::generate(&fixture.env);
+        assert!(fixture.consume(&account, 0).is_ok());
+        assert!(fixture.consume(&account, 1).is_ok());
+        assert_eq!(fixture.get(&account), 2);
     }
 
     #[test]
     fn replayed_nonce_is_rejected() {
-        let env = Env::default();
-        let account = Address::generate(&env);
-        assert!(consume_nonce(&env, &account, 0).is_ok());
-        assert_eq!(consume_nonce(&env, &account, 0), Err(NonceError::NonceReused));
+        let fixture = Fixture::new();
+        let account = Address::generate(&fixture.env);
+        assert!(fixture.consume(&account, 0).is_ok());
+        assert_eq!(fixture.consume(&account, 0), Err(NonceError::NonceReused));
     }
 
     #[test]
     fn out_of_order_nonce_is_rejected() {
-        let env = Env::default();
-        let account = Address::generate(&env);
-        assert_eq!(consume_nonce(&env, &account, 5), Err(NonceError::NonceOutOfOrder));
+        let fixture = Fixture::new();
+        let account = Address::generate(&fixture.env);
+        assert_eq!(fixture.consume(&account, 5), Err(NonceError::NonceOutOfOrder));
     }
 }

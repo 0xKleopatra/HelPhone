@@ -7,7 +7,9 @@
 // Full strict typing is tracked in a follow-up refactor.
 import { StrKey } from "@stellar/stellar-sdk";
 import type { LocationProof, ProofZone } from "../types/index";
-import { getWasmMemoryPool } from "./wasmMemory.js";
+import { newDispatchUuid, withSubmissionIdentity } from "./submissionLifecycle.js";
+import { getWasmMemoryPool } from "./wasmMemory";
+import { addressToField } from "./zkAddress";
 
 let _noir: {
   execute(
@@ -381,14 +383,6 @@ export function shortProofId(value: unknown): string {
   return `${text.slice(0, 10)}...${text.slice(-6)}`;
 }
 
-// Decode Stellar G... address → 32 bytes → BigInt → reduce mod BN254 prime → field element
-function addressToField(stellarAddress: string): string {
-  const bytes = StrKey.decodeEd25519PublicKey(stellarAddress);
-  let value = 0n;
-  for (const b of bytes) value = (value << 8n) | BigInt(b);
-  return String(value % FIELD_PRIME);
-}
-
 // Persist secret per browser so nullifier is reproducible across sessions
 function getOrCreateSecret(): string {
   const KEY = "hp_zk_secret";
@@ -449,6 +443,7 @@ export async function generateLocationProof({
   campaignId = "1",
   recipientAddress,
   zone,
+  dispatchUuid,
   onLog = () => {},
 }: {
   lat: number;
@@ -456,16 +451,20 @@ export async function generateLocationProof({
   campaignId?: string;
   recipientAddress: string;
   zone?: Partial<ProofZone>;
+  dispatchUuid?: string;
   onLog?: (m: string) => void;
 }): Promise<LocationProof> {
   const proverUrl = resolveProverUrl();
   const allowBrowserFallback =
     import.meta.env.VITE_ZK_BROWSER_FALLBACK === "true";
   const proofZone = normalizeZone(zone);
+  const identityUuid = dispatchUuid || newDispatchUuid();
+  const attachIdentity = (proof: LocationProof) =>
+    withSubmissionIdentity(proof, { dispatchUuid: identityUuid }) as LocationProof;
 
   if (proverUrl) {
     try {
-      return await _requestServerProof({
+      return attachIdentity(await _requestServerProof({
         lat,
         lng,
         campaignId,
@@ -473,7 +472,7 @@ export async function generateLocationProof({
         zone: proofZone,
         onLog,
         proverUrl,
-      });
+      }));
     } catch (err: unknown) {
       if (!allowBrowserFallback) {
         onLog("ZK prover server is not available");
@@ -492,7 +491,7 @@ export async function generateLocationProof({
 
   if (_proofLock) {
     onLog("Proof already in progress — waiting for it to complete");
-    return _proofLock;
+    return _proofLock.then(attachIdentity);
   }
 
   _proofLock = _browserProof({
@@ -502,7 +501,7 @@ export async function generateLocationProof({
     recipientAddress,
     zone: proofZone,
     onLog,
-  });
+  }).then(attachIdentity);
 
   try {
     return await _proofLock;

@@ -10,7 +10,7 @@ mod multisig;
 mod nonce;
 mod ring_buffer;
 
-use ring_buffer::RingBuffer;
+use ring_buffer::{RingBuffer, TTL_EXTEND_TO, TTL_THRESHOLD};
 pub use ring_buffer::CAPACITY as VERIFICATION_CAPACITY;
 
 pub use multisig::{Proposal, ProposalAction};
@@ -84,6 +84,8 @@ pub enum Error {
     PayloadTooLarge = 13,
     /// `emergency_type` is empty or longer than `MAX_EMERGENCY_TYPE_BYTES`.
     EmergencyTypeInvalid = 14,
+    /// One idempotency key was reused with a different operation payload.
+    IdempotencyConflict = 15,
 }
 
 // ── Types ──────────────────────────────────────────────────────────
@@ -103,6 +105,10 @@ pub enum Status {
 /// reverting a signed transaction. The envelope hex-encodes its ciphertext, so
 /// this is roughly twice the `MAX_PAYLOAD_PLAINTEXT_BYTES` (4 KiB) cap.
 pub const MAX_ENCRYPTED_PAYLOAD_BYTES: u32 = 12288;
+
+/// Bound the compatibility listing endpoint to stay within Soroban's per-call
+/// storage budget. New clients should page through the indexed getter instead.
+const MAX_VERIFICATION_LIST_PAGE: u32 = 50;
 
 /// Upper bound on `emergency_type`, in bytes. Kept short because it is
 /// plaintext and is indexed/filtered on by responders.
@@ -151,9 +157,25 @@ struct StoredHelpRequest {
     pub requester: Address,
     pub packed_location: soroban_sdk::BytesN<16>,
     pub emergency_type: String,
+    pub encrypted_payload: Bytes,
+    pub status: Status,
+    pub resolved_at: Option<u64>,
+}
+
+/// Previous on-ledger layout. Kept only for migration reads; the plaintext
+/// fields are intentionally discarded when projecting into the current API.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+struct LegacyHelpRequest {
+    pub id: u64,
+    pub requester: Address,
+    pub lat: i32,
+    pub lng: i32,
+    pub emergency_type: String,
     pub nickname: String,
     pub contact: String,
     pub status: Status,
+    pub created_at: u64,
     pub resolved_at: Option<u64>,
 }
 
@@ -161,7 +183,7 @@ fn load_request(env: &Env, id: u64) -> Option<StoredHelpRequest> {
     if let Some(stored) = env.storage().persistent().get(&(symbol_short!("req2"), id)) {
         return Some(stored);
     }
-    let legacy: HelpRequest = env
+    let legacy: LegacyHelpRequest = env
         .storage()
         .persistent()
         .get(&(symbol_short!("req"), id))?;
@@ -170,8 +192,8 @@ fn load_request(env: &Env, id: u64) -> Option<StoredHelpRequest> {
         requester: legacy.requester,
         packed_location: compression::pack_location(env, legacy.lat, legacy.lng, legacy.created_at),
         emergency_type: legacy.emergency_type,
-        nickname: legacy.nickname,
-        contact: legacy.contact,
+        // Legacy plaintext contact fields are never returned by the new API.
+        encrypted_payload: Bytes::new(env),
         status: legacy.status,
         resolved_at: legacy.resolved_at,
     })
@@ -191,8 +213,7 @@ fn request_view(request: StoredHelpRequest) -> HelpRequest {
         lat,
         lng,
         emergency_type: request.emergency_type,
-        nickname: request.nickname,
-        contact: request.contact,
+        encrypted_payload: request.encrypted_payload,
         status: request.status,
         created_at,
         resolved_at: request.resolved_at,
@@ -409,18 +430,33 @@ impl HelPhone {
     // that the Rust test suite can call; the JS client uses individual
     // getters above.
 
-    pub fn get_active_requests(env: Env) -> u32 {
-        Self::get_active_count(env)
+    pub fn get_active_requests(env: Env) -> soroban_sdk::Vec<u64> {
+        let count = Self::get_active_count(env.clone());
+        let mut ids = soroban_sdk::Vec::new(&env);
+        for index in 0..count {
+            if let Some(id) = Self::get_active_request_id(env.clone(), index) {
+                ids.push_back(id);
+            }
+        }
+        ids
     }
 
-    pub fn get_expert_verifications(env: Env, wallet: Address, limit: u32) -> u32 {
-        // Only retained entries can be read back, so cap by those, not the lifetime total.
-        let retained = VERIFICATIONS.len(&env, &wallet);
-        if limit < retained {
-            limit
-        } else {
-            retained
+    pub fn get_expert_verifications(
+        env: Env,
+        wallet: Address,
+        limit: u32,
+    ) -> soroban_sdk::Vec<ExpertVerification> {
+        let oldest = VERIFICATIONS.oldest(&env, &wallet);
+        let total = VERIFICATIONS.total(&env, &wallet);
+        let page_size = core::cmp::min(limit, MAX_VERIFICATION_LIST_PAGE);
+        let end = core::cmp::min(total, oldest.saturating_add(page_size));
+        let mut records = soroban_sdk::Vec::new(&env);
+        for index in oldest..end {
+            if let Some(record) = VERIFICATIONS.get(&env, &wallet, index) {
+                records.push_back(record);
+            }
         }
+        records
     }
 
     // ── Emergency Request Lifecycle ─────────────────────────────────
@@ -448,6 +484,18 @@ impl HelPhone {
         encrypted_payload: Bytes,
     ) -> Result<u64, Error> {
         requester.require_auth();
+        Self::create_request_inner(env, requester, lat, lng, emergency_type, encrypted_payload)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_request_inner(
+        env: Env,
+        requester: Address,
+        lat: i32,
+        lng: i32,
+        emergency_type: String,
+        encrypted_payload: Bytes,
+    ) -> Result<u64, Error> {
 
         if encrypted_payload.is_empty() {
             return Err(Error::PayloadEmpty);
@@ -482,6 +530,45 @@ impl HelPhone {
         Ok(count)
     }
 
+    /// Idempotent request creation for checkpoint-backed dispatches. The
+    /// encrypted payload and operation parameters are included in the stored
+    /// receipt so a key collision cannot alias a different emergency.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_request_idempotent(
+        env: Env,
+        requester: Address,
+        lat: i32,
+        lng: i32,
+        emergency_type: String,
+        encrypted_payload: Bytes,
+        idempotency_key: String,
+    ) -> Result<u64, Error> {
+        requester.require_auth();
+        let key = (symbol_short!("rqid"), idempotency_key.clone());
+        if let Some((saved_requester, request_id, saved_lat, saved_lng, saved_type, saved_payload)) =
+            env.storage().persistent().get::<_, (Address, u64, i32, i32, String, Bytes)>(&key)
+        {
+            env.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+            if saved_requester != requester || saved_lat != lat || saved_lng != lng ||
+                saved_type != emergency_type || saved_payload != encrypted_payload
+            {
+                return Err(Error::IdempotencyConflict);
+            }
+            return Ok(request_id);
+        }
+
+        let request_id = Self::create_request_inner(
+            env.clone(), requester.clone(), lat, lng,
+            emergency_type.clone(), encrypted_payload.clone(),
+        )?;
+        env.storage().persistent().set(
+            &key,
+            &(requester, request_id, lat, lng, emergency_type, encrypted_payload),
+        );
+        env.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(request_id)
+    }
+
     pub fn accept_request(
         env: Env,
         responder: Address,
@@ -491,6 +578,17 @@ impl HelPhone {
         eta_seconds: u32,
     ) -> Result<u32, Error> {
         responder.require_auth();
+        Self::accept_request_inner(env, responder, request_id, lat, lng, eta_seconds)
+    }
+
+    fn accept_request_inner(
+        env: Env,
+        responder: Address,
+        request_id: u64,
+        lat: i32,
+        lng: i32,
+        eta_seconds: u32,
+    ) -> Result<u32, Error> {
         let mut req = load_request(&env, request_id).ok_or(Error::NotFound)?;
         if req.status != Status::Pending {
             return Err(Error::WrongStatus);
@@ -518,6 +616,42 @@ impl HelPhone {
             .persistent()
             .set(&(symbol_short!("rcount"), request_id), &(idx + 1));
         Ok(idx)
+    }
+
+    /// Idempotent responder acceptance. Replays return the original responder
+    /// index; reuse with changed responder, request, coordinates, or ETA fails.
+    pub fn accept_request_idempotent(
+        env: Env,
+        responder: Address,
+        request_id: u64,
+        lat: i32,
+        lng: i32,
+        eta_seconds: u32,
+        idempotency_key: String,
+    ) -> Result<u32, Error> {
+        responder.require_auth();
+        let key = (symbol_short!("acid"), idempotency_key.clone());
+        if let Some((saved_responder, saved_request, index, saved_lat, saved_lng, saved_eta)) =
+            env.storage().persistent().get::<_, (Address, u64, u32, i32, i32, u32)>(&key)
+        {
+            env.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+            if saved_responder != responder || saved_request != request_id || saved_lat != lat ||
+                saved_lng != lng || saved_eta != eta_seconds
+            {
+                return Err(Error::IdempotencyConflict);
+            }
+            return Ok(index);
+        }
+
+        let index = Self::accept_request_inner(
+            env.clone(), responder.clone(), request_id, lat, lng, eta_seconds,
+        )?;
+        env.storage().persistent().set(
+            &key,
+            &(responder, request_id, index, lat, lng, eta_seconds),
+        );
+        env.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(index)
     }
 
     pub fn mark_arrived(
@@ -599,6 +733,47 @@ impl HelPhone {
             .publish(&env);
         }
         // Total recorded so far (unchanged return contract: count after this push).
+        Ok(outcome.index + 1)
+    }
+
+    /// Idempotent proof-history append. A retry with the same key and proof
+    /// fingerprint is a no-op even if the UI re-broadcasts after disconnect.
+    pub fn record_expert_verification_once(
+        env: Env,
+        wallet: Address,
+        action: String,
+        tx_hash: String,
+        proof_fingerprint: String,
+        idempotency_key: String,
+    ) -> Result<u32, Error> {
+        wallet.require_auth();
+        let key = (symbol_short!("evidem"), wallet.clone(), idempotency_key);
+        if let Some((saved_action, saved_fingerprint, index)) =
+            env.storage().persistent().get::<_, (String, String, u32)>(&key)
+        {
+            env.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+            if saved_action != action || saved_fingerprint != proof_fingerprint {
+                return Err(Error::IdempotencyConflict);
+            }
+            return Ok(index + 1);
+        }
+
+        let record = ExpertVerification {
+            wallet: wallet.clone(),
+            action: action.clone(),
+            tx_hash,
+            proof_fingerprint: proof_fingerprint.clone(),
+            recorded_at: env.ledger().timestamp(),
+        };
+        let outcome = VERIFICATIONS.push(&env, &wallet, &record);
+        if let Some((index, evicted_record)) = outcome.evicted {
+            Evicted { wallet: wallet.clone(), index, record: evicted_record }.publish(&env);
+        }
+        env.storage().persistent().set(
+            &key,
+            &(action, proof_fingerprint, outcome.index),
+        );
+        env.storage().persistent().extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
         Ok(outcome.index + 1)
     }
 

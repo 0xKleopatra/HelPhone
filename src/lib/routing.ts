@@ -36,7 +36,43 @@ export function decodeGraph(buffer: ArrayBuffer): SpatialGraph {
   return { nodeCount, offsets, targets, weights }
 }
 
-export async function loadRoadNetwork(url = '/data/road-network.json'): Promise<SpatialGraph> {
+export const ROAD_NETWORK_MANIFEST_URL = '/data/road-network.manifest.json'
+export const ROAD_NETWORK_LEGACY_URL = '/data/road-network.json'
+
+/**
+ * ISP-019 (#688): the graph is published as `/data/road-network.v{N}.json`
+ * behind a manifest the service worker fetches network-first. A closure
+ * published as a new version therefore reaches the router on the next load;
+ * the old same-URL file could stay cached forever. Without a manifest (older
+ * deployments) the legacy file is used.
+ */
+export async function loadRoadNetworkWithVersion(): Promise<{ graph: SpatialGraph; version: number | null }> {
+  try {
+    const manifestResponse = await fetch(ROAD_NETWORK_MANIFEST_URL)
+    if (manifestResponse.ok) {
+      const manifest = await manifestResponse.json() as { version?: unknown; file?: unknown }
+      const version = manifest.version
+      const file = manifest.file
+      if (
+        typeof version === 'number' && Number.isSafeInteger(version) && version > 0 &&
+        file === `/data/road-network.v${version}.json`
+      ) {
+        const response = await fetch(file)
+        if (!response.ok) throw new Error(`Road graph request failed: ${response.status}`)
+        return { graph: graphFromDocument(await response.json() as RoadNetworkDocument), version }
+      }
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Road graph request failed')) throw error
+    // No reachable manifest: fall back to the legacy file below.
+  }
+  const response = await fetch(ROAD_NETWORK_LEGACY_URL)
+  if (!response.ok) throw new Error(`Road graph request failed: ${response.status}`)
+  return { graph: graphFromDocument(await response.json() as RoadNetworkDocument), version: null }
+}
+
+export async function loadRoadNetwork(url?: string): Promise<SpatialGraph> {
+  if (url === undefined) return (await loadRoadNetworkWithVersion()).graph
   const response = await fetch(url)
   if (!response.ok) throw new Error(`Road graph request failed: ${response.status}`)
   return graphFromDocument(await response.json() as RoadNetworkDocument)

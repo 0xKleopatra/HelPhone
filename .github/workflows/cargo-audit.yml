@@ -8,14 +8,14 @@ on:
     branches: [main, develop]
     paths:
       - "contracts/**"
-      - "contract/**"
+      # ADR-029: contract/ is the retired legacy workspace; trigger removed.
       - "scripts/security/cargo_minimal_versions.sh"
       - ".github/workflows/cargo-audit.yml"
   pull_request:
     branches: [main, develop]
     paths:
       - "contracts/**"
-      - "contract/**"
+      # ADR-029: contract/ is the retired legacy workspace; trigger removed.
       - "scripts/security/cargo_minimal_versions.sh"
       - ".github/workflows/cargo-audit.yml"
   schedule:

@@ -27,7 +27,11 @@ function find(parent, i) {
  * @param {{ minPts?: number, relativeDensity?: number }} [options]
  * @returns {Array<{ x: number, y: number, count: number, radius: number, dense: boolean, cells: number }>}
  */
-export function mergeCells(grid, params, { minPts = 8, relativeDensity = 0 } = {}) {
+export function computeDensityRelativeThreshold(minPts, meanOccupied, relativeDensity = 0.5) {
+  return Math.max(minPts, Math.ceil(relativeDensity * meanOccupied));
+}
+
+export function mergeCells(grid, params, { minPts = 8, relativeDensity = 0.5 } = {}) {
   const { originX, originY, cellSize, fixedScale, gridW, gridH } = params;
   const { cellCount, cellSum, cellRadius } = grid;
   const cells = cellTotal(params);
@@ -42,7 +46,7 @@ export function mergeCells(grid, params, { minPts = 8, relativeDensity = 0 } = {
   let occupiedTotal = 0;
   for (const c of occupied) occupiedTotal += cellCount[c];
   const meanOccupied = occupied.length ? occupiedTotal / occupied.length : 0;
-  const threshold = Math.max(minPts, Math.ceil(relativeDensity * meanOccupied));
+  const threshold = computeDensityRelativeThreshold(minPts, meanOccupied, relativeDensity);
   const isDense = (c) => cellCount[c] >= threshold;
   for (const c of occupied) {
     if (!isDense(c)) continue;
@@ -100,7 +104,16 @@ export function mergeCells(grid, params, { minPts = 8, relativeDensity = 0 } = {
     for (const m of g.members) {
       radius = Math.max(radius, Math.hypot(m.cx - x, m.cy - y) + m.r);
     }
-    clusters.push({ x, y, count: g.count, radius, dense: isDense(root), cells: g.members.length });
+    clusters.push({
+      id: `cells:${root}`,
+      cellIds: [root],
+      x,
+      y,
+      count: g.count,
+      radius,
+      dense: isDense(root),
+      cells: g.members.length,
+    });
   }
   return clusters;
 }

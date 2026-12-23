@@ -9,7 +9,7 @@
  *  - Reconciliation checkpoints with idempotent merges
  */
 
-import { VectorClock, LwwOperation } from './crdt'
+import { type VectorClock, type LwwOperation } from './crdt'
 
 export interface CausalEdge {
   source: string
@@ -148,11 +148,14 @@ export function computeReconciliationMerge<T>(
           losers.push(winner)
           winner = w
         }
-        conflicts.push(`key=${winner.key}:${reason}`)
+        conflicts.push(`key=${winner.key}:actor=${winner.actor}:${reason}`)
       }
 
-      winner.mergeId = `${Date.now()}:${winner.actor}:${winner.counter}`
-      merged.push(winner)
+      const resolved: AnnotatedOperation<T> = {
+        ...winner,
+        mergeId: winner.mergeId ?? `${winner.actor}:${winner.counter}`,
+      }
+      merged.push(resolved)
     }
   }
 

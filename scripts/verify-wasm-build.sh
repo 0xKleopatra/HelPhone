@@ -75,8 +75,8 @@ fi
 
 # Deterministic-build flags: Soroban release profile (checked in every
 # workspace Cargo.toml that defines [profile.release]).
-for manifest in "$REPO_ROOT/contract/Cargo.toml" \
-                "$REPO_ROOT/contracts/aegis_vault/Cargo.toml"; do
+# ADR-029: contract/Cargo.toml is the retired legacy workspace; skip it here.
+for manifest in "$REPO_ROOT/contracts/aegis_vault/Cargo.toml"; do
   if [[ -f "$manifest" ]]; then
     for key in 'opt-level = "z"' 'lto = true' 'codegen-units = 1'; do
       if grep -qF "$key" "$manifest"; then

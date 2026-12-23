@@ -7,7 +7,7 @@
 //! pro-rata by weight.
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token, Address, BytesN,
+    contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, symbol_short, token, Address, BytesN,
     Env, Map, Symbol, Vec,
 };
 
@@ -24,6 +24,8 @@ pub enum VaultError {
     InvalidAmount = 2,
     InvalidWeight = 3,
     NotRegistered = 4,
+    NotAdmin = 5,
+    Overflow = 6,
 }
 
 #[contracttype]
@@ -31,6 +33,37 @@ pub enum VaultError {
 pub struct Maintainer {
     pub address: Address,
     pub weight: u32,
+}
+
+#[contractevent(topics = ["maintainer_registered"], data_format = "map")]
+pub struct MaintainerRegisteredEvent<'a> {
+    #[topic]
+    pub package_hash: &'a BytesN<32>,
+    pub maintainer: &'a Address,
+    pub weight: &'a u32,
+}
+
+#[contractevent(topics = ["maintainer_removed"], data_format = "map")]
+pub struct MaintainerRemovedEvent<'a> {
+    #[topic]
+    pub package_hash: &'a BytesN<32>,
+}
+
+#[contractevent(topics = ["maintainer_fee_collected"], data_format = "map")]
+pub struct MaintainerFeeCollectedEvent<'a> {
+    #[topic]
+    pub payer: &'a Address,
+    pub gross_amount: &'a i128,
+    pub fee: &'a i128,
+}
+
+#[contractevent(topics = ["maintainer_payout"], data_format = "map")]
+pub struct MaintainerPayoutEvent<'a> {
+    #[topic]
+    pub package_hash: &'a BytesN<32>,
+    pub maintainer: &'a Address,
+    pub token: &'a Address,
+    pub amount: &'a i128,
 }
 
 #[contracttype]
@@ -92,6 +125,30 @@ impl MaintainerVault {
         s.set(&key_fee(), &fee_bps);
     }
 
+    pub fn get_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&key_admin())
+    }
+
+    pub fn transfer_admin(
+        env: Env,
+        current_admin: Address,
+        new_admin: Address,
+    ) -> Result<(), VaultError> {
+        let stored = admin(&env);
+        if current_admin != stored {
+            return Err(VaultError::NotAdmin);
+        }
+        current_admin.require_auth();
+        env.storage().instance().set(&key_admin(), &new_admin);
+        Ok(())
+    }
+
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), VaultError> {
+        admin(&env).require_auth();
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        Ok(())
+    }
+
     pub fn set_fee_bps(env: Env, fee_bps: u32) -> Result<(), VaultError> {
         admin(&env).require_auth();
         check_fee(fee_bps)?;
@@ -106,18 +163,25 @@ impl MaintainerVault {
             return Err(VaultError::InvalidWeight);
         }
         let mut reg = registry(&env);
-        reg.set(package_hash, Maintainer { address: maintainer, weight });
+        reg.set(package_hash.clone(), Maintainer { address: maintainer.clone(), weight });
         env.storage().persistent().set(&key_registry(), &reg);
+        MaintainerRegisteredEvent {
+            package_hash: &package_hash,
+            maintainer: &maintainer,
+            weight: &weight,
+        }
+        .publish(&env);
         Ok(())
     }
 
     pub fn remove_maintainer(env: Env, package_hash: BytesN<32>) -> Result<(), VaultError> {
         admin(&env).require_auth();
         let mut reg = registry(&env);
-        if reg.remove(package_hash).is_none() {
+        if reg.remove(package_hash.clone()).is_none() {
             return Err(VaultError::NotRegistered);
         }
         env.storage().persistent().set(&key_registry(), &reg);
+        MaintainerRemovedEvent { package_hash: &package_hash }.publish(&env);
         Ok(())
     }
 
@@ -129,15 +193,26 @@ impl MaintainerVault {
         registry(&env).keys()
     }
 
-    /// Pull `fee_bps` of `gross_amount` from `payer` into the maintainer pool.
-    /// Returns the fee actually collected.
-    pub fn collect_fee(env: Env, payer: Address, gross_amount: i128) -> Result<i128, VaultError> {
-        payer.require_auth();
+    /// Read-only helper so upstream contracts (e.g. emergency_vault) can
+    /// compute the exact fee before authorizing a nested token transfer via
+    /// `env.authorize_as_current_contract`.
+    pub fn preview_fee(env: Env, gross_amount: i128) -> Result<i128, VaultError> {
         if gross_amount <= 0 {
             return Err(VaultError::InvalidAmount);
         }
         let fee_bps: u32 = env.storage().instance().get(&key_fee()).unwrap_or(0);
-        let fee = gross_amount * fee_bps as i128 / BPS_DENOMINATOR;
+        gross_amount
+            .checked_mul(fee_bps as i128)
+            .ok_or(VaultError::Overflow)?
+            .checked_div(BPS_DENOMINATOR)
+            .ok_or(VaultError::Overflow)
+    }
+
+    /// Pull `fee_bps` of `gross_amount` from `payer` into the maintainer pool.
+    /// Returns the fee actually collected.
+    pub fn collect_fee(env: Env, payer: Address, gross_amount: i128) -> Result<i128, VaultError> {
+        payer.require_auth();
+        let fee = Self::preview_fee(env.clone(), gross_amount)?;
         if fee == 0 {
             return Ok(0);
         }
@@ -145,6 +220,12 @@ impl MaintainerVault {
         let s = env.storage().instance();
         s.set(&key_pool(), &(get_i128(&env, key_pool()) + fee));
         s.set(&key_collected(), &(get_i128(&env, key_collected()) + fee));
+        MaintainerFeeCollectedEvent {
+            payer: &payer,
+            gross_amount: &gross_amount,
+            fee: &fee,
+        }
+        .publish(&env);
         Ok(fee)
     }
 
@@ -158,13 +239,21 @@ impl MaintainerVault {
             return 0;
         }
         let token = token_client(&env);
+        let token_address: Address = env.storage().instance().get(&key_token()).unwrap();
         let this = env.current_contract_address();
         let mut paid = 0i128;
-        for m in reg.values().iter() {
+        for (package_hash, m) in reg.iter() {
             let share = pool * m.weight as i128 / total_weight;
             if share > 0 {
                 token.transfer(&this, &m.address, &share);
                 paid += share;
+                MaintainerPayoutEvent {
+                    package_hash: &package_hash,
+                    maintainer: &m.address,
+                    token: &token_address,
+                    amount: &share,
+                }
+                .publish(&env);
             }
         }
         let s = env.storage().instance();

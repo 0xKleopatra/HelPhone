@@ -3,10 +3,30 @@
  *
  * REST API endpoints for querying indexed event history and merged
  * cross-border timelines across federated deployments (ISP-144).
+ *
+ * Paging (ISP-065 §2): every list endpoint pages with a keyset cursor over the
+ * total order (server_seq, id). No endpoint uses LIMIT/OFFSET-style page
+ * numbers, so a replica catching up between two requests cannot make rows be
+ * skipped or repeated.
  */
-import { Router, Request, Response } from 'express';
-import type { ParsedEvent, CustodyMarker } from '../indexer/parser.js';
-import { getHistoryConn, getReplicationLagMs, getAsOfLsn } from '../db/connection.js';
+import { Router, type Request, type Response } from 'express';
+import type { ParsedEvent, CustodyMarker } from '../indexer/parser.ts';
+import { getReplicationLagMs, getAsOfLsn } from '../db/connection.ts';
+import {
+  compareSeqId,
+  decodeSeqIdCursor,
+  encodeSeqIdCursor,
+  isAfterSeqId,
+  keysetPage,
+  seqIdCursorCodec,
+  sliceAfter,
+  type CursorCodec,
+  type KeysetSourceArgs,
+  type SeqIdKey,
+  type SeqIdRow,
+} from '../lib/keysetPage.ts';
+import { validate, validated } from '../middleware/validate.ts';
+import { historyEventsQuerySchema, historyListQuerySchema, historyRequestParamsSchema } from '../schemas/index.ts';
 
 const router = Router();
 
@@ -42,21 +62,21 @@ export function clearHistoryEvents(): void {
   globalHistorySeq = 0;
 }
 
-export function encodeCursor(seq: number, id: string | number): string {
-  return Buffer.from(`${seq}:${id}`).toString('base64url');
-}
+// Cursor math lives in server/lib/keysetPage.ts (#1079); these names are kept
+// for existing importers.
+export const encodeCursor = encodeSeqIdCursor;
+export const decodeCursor = decodeSeqIdCursor;
+/** Total order for keyset paging: (server_seq, id). */
+export const compareHistoryKey = compareSeqId;
+/** True when the row sorts strictly after the cursor position. */
+export const isAfterCursor = isAfterSeqId;
 
-export function decodeCursor(cursorStr: string): { seq: number; id: string } | null {
-  try {
-    const raw = Buffer.from(cursorStr, 'base64url').toString('utf8');
-    const idx = raw.indexOf(':');
-    if (idx !== -1) {
-      const seq = parseInt(raw.slice(0, idx), 10);
-      const id = raw.slice(idx + 1);
-      if (Number.isFinite(seq)) return { seq, id };
-    }
-  } catch {}
-  return null;
+type HistoryRow = (typeof eventHistoryStore)[number];
+const historyCodec = seqIdCursorCodec as CursorCodec<SeqIdKey, HistoryRow>;
+
+/** In-memory source: the fallback store, ordered and cut by the shared codec. */
+function memorySource(rows: () => HistoryRow[]) {
+  return ({ key, take }: KeysetSourceArgs<SeqIdKey>) => sliceAfter(historyCodec, rows(), key).slice(0, take);
 }
 
 // Attach lag and LSN headers to every history response
@@ -74,165 +94,95 @@ router.use(async (_req: Request, res: Response, next) => {
  * GET /api/history
  * Keyset cursor pagination over timeline / dispatch log.
  */
-router.get('/', async (req: Request, res: Response) => {
-  const conn = await getHistoryConn(10000);
-  try {
-    res.setHeader('X-Replica-Lag-Ms', String(Math.round(conn.lagMs)));
-    res.setHeader('X-As-Of-LSN', conn.asOfLsn);
+router.get('/', validate({ query: historyListQuerySchema }), async (req: Request, res: Response) => {
+  const { cursor, limit } = validated<{ query: { cursor?: string; limit: number } }>(req).query;
 
-    if (conn.isStale) {
-      res.setHeader('Retry-After', '5');
-      return res.status(209).json({
-        stale: true,
-        lagMs: conn.lagMs,
-        asOfLsn: conn.asOfLsn,
-        error: 'Replica replication lag exceeds 10s budget and primary reserve is unavailable',
-      });
-    }
-
-    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit as string, 10) || 50));
-    const cursor = typeof req.query.cursor === 'string' ? decodeCursor(req.query.cursor) : null;
-
-    if (conn.client && typeof conn.client.query === 'function') {
-      try {
-        let querySql = 'SELECT * FROM dispatch_log ';
-        const params: unknown[] = [];
-        if (cursor) {
-          querySql += 'WHERE (server_seq > $1 OR (server_seq = $1 AND id > $2)) ';
-          params.push(cursor.seq, cursor.id);
-        }
-        querySql += `ORDER BY server_seq ASC, id ASC LIMIT $${params.length + 1}`;
-        params.push(limit);
-
-        const result = await conn.client.query(querySql, params);
-        if (Array.isArray(result?.rows) && result.rows.length > 0) {
-          const rows = result.rows as any[];
-          const last = rows[rows.length - 1];
-          const nextCursor = rows.length === limit ? encodeCursor(Number(last.server_seq || 0), last.id) : null;
-          if (nextCursor) res.setHeader('X-Next-Cursor', nextCursor);
-          return res.json(rows);
-        }
-      } catch {
-        // Fall back to in-memory store
+  /** dispatch_log in Postgres; null (fall back to memory) when unavailable or empty. */
+  const sqlSource = async ({ conn, key, take }: KeysetSourceArgs<SeqIdKey>) => {
+    if (!conn.client || typeof conn.client.query !== 'function') return null;
+    try {
+      let querySql = 'SELECT * FROM dispatch_log ';
+      const params: unknown[] = [];
+      if (key) {
+        querySql += 'WHERE (server_seq > $1 OR (server_seq = $1 AND id > $2)) ';
+        params.push(key.seq, key.id);
       }
+      querySql += `ORDER BY server_seq ASC, id ASC LIMIT $${params.length + 1}`;
+      params.push(take);
+      const result = await conn.client.query(querySql, params);
+      return Array.isArray(result?.rows) && result.rows.length > 0 ? (result.rows as HistoryRow[]) : null;
+    } catch {
+      return null;
     }
+  };
 
-    let items = [...eventHistoryStore];
-    items.sort((a: any, b: any) => {
-      const seqA = a.server_seq || 0;
-      const seqB = b.server_seq || 0;
-      if (seqA !== seqB) return seqA - seqB;
-      return String(a.id || '').localeCompare(String(b.id || ''));
-    });
-
-    if (cursor) {
-      items = items.filter((e: any) => {
-        const s = e.server_seq || 0;
-        const id = String(e.id || '');
-        return s > cursor.seq || (s === cursor.seq && id > cursor.id);
-      });
-    }
-
-    const paged = items.slice(0, limit);
-    const lastItem: any = paged[paged.length - 1];
-    const nextCursor = lastItem && paged.length === limit ? encodeCursor(lastItem.server_seq || 0, lastItem.id || '') : null;
-    if (nextCursor) res.setHeader('X-Next-Cursor', nextCursor);
-
-    return res.json(paged);
-  } finally {
-    conn.release();
-  }
+  const page = await keysetPage<SeqIdKey, HistoryRow>({
+    res,
+    cursor,
+    limit,
+    codec: historyCodec,
+    sources: [sqlSource, memorySource(() => eventHistoryStore)],
+  });
+  if (!page.ok) return;
+  return res.json(page.items);
 });
 
 /**
  * GET /api/history/events
  *
- * Query events with pagination, origin filtering, and custody demarcation.
+ * Query events with keyset cursor pagination, origin filtering, and custody
+ * demarcation. Pages are ordered by (server_seq, id). The legacy `page` offset
+ * parameter is no longer honoured; pass the `X-Next-Cursor` value as `cursor`.
  */
-router.get('/events', async (req: Request, res: Response) => {
-  const conn = await getHistoryConn(10000);
+router.get('/events', validate({ query: historyEventsQuerySchema }), async (req: Request, res: Response) => {
+  const query = validated<{
+    query: {
+      cursor?: string;
+      limit: number;
+      type?: string;
+      origin_instance?: string;
+      custody_marker?: string;
+      include_foreign: string;
+    };
+  }>(req).query;
+
   try {
-    res.setHeader('X-Replica-Lag-Ms', String(Math.round(conn.lagMs)));
-    res.setHeader('X-As-Of-LSN', conn.asOfLsn);
+    let total = 0;
+    const filtered = () => {
+      let rows = [...eventHistoryStore];
+      if (query.include_foreign === 'false') {
+        rows = rows.filter((e) => !e.custodyMarker || e.custodyMarker === 'local_verified');
+      }
+      if (query.type) rows = rows.filter((e) => e.eventType === query.type);
+      if (query.origin_instance) rows = rows.filter((e) => e.originInstance === query.origin_instance);
+      if (query.custody_marker) rows = rows.filter((e) => e.custodyMarker === query.custody_marker);
+      total = rows.length;
+      return rows;
+    };
 
-    if (conn.isStale) {
-      res.setHeader('Retry-After', '5');
-      return res.status(209).json({
-        stale: true,
-        lagMs: conn.lagMs,
-        asOfLsn: conn.asOfLsn,
-        error: 'Replica replication lag exceeds 10s budget and primary reserve is unavailable',
-      });
-    }
-
-    const {
-      type,
-      origin_instance,
-      custody_marker,
-      include_foreign = 'true',
-      page = '0',
-      limit = '50',
-      cursor: cursorParam,
-    } = req.query;
-
-    const pageNum = Math.max(0, parseInt(page as string, 10) || 0);
-    const limitNum = Math.min(500, Math.max(1, parseInt(limit as string, 10) || 50));
-    const cursor = typeof cursorParam === 'string' ? decodeCursor(cursorParam) : null;
-
-    let filtered = [...eventHistoryStore];
-
-    if (include_foreign === 'false') {
-      filtered = filtered.filter(
-        (e) => !e.custodyMarker || e.custodyMarker === 'local_verified'
-      );
-    }
-
-    if (type) {
-      filtered = filtered.filter((e) => e.eventType === type);
-    }
-
-    if (origin_instance) {
-      filtered = filtered.filter((e) => e.originInstance === origin_instance);
-    }
-
-    if (custody_marker) {
-      filtered = filtered.filter((e) => e.custodyMarker === custody_marker);
-    }
-
-    if (cursor) {
-      filtered.sort((a: any, b: any) => (a.server_seq || 0) - (b.server_seq || 0));
-      filtered = filtered.filter((e: any) => {
-        const s = e.server_seq || 0;
-        const id = String(e.id || '');
-        return s > cursor.seq || (s === cursor.seq && id > cursor.id);
-      });
-    } else {
-      filtered.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-    }
-
-    const offset = cursor ? 0 : pageNum * limitNum;
-    const paged = filtered.slice(offset, offset + limitNum);
-    const lastItem: any = paged[paged.length - 1];
-    const nextCursor = lastItem && paged.length === limitNum ? encodeCursor(lastItem.server_seq || 0, lastItem.id || '') : null;
-    if (nextCursor) res.setHeader('X-Next-Cursor', nextCursor);
+    const page = await keysetPage<SeqIdKey, HistoryRow>({
+      res,
+      cursor: query.cursor,
+      limit: query.limit,
+      codec: historyCodec,
+      sources: [memorySource(filtered)],
+    });
+    if (!page.ok) return;
 
     res.json({
-      events: paged,
+      events: page.items,
       pagination: {
-        page: pageNum,
-        limit: limitNum,
-        total: filtered.length,
-        hasMore: offset + limitNum < filtered.length,
-        nextCursor,
+        limit: query.limit,
+        total,
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
       },
-      lagMs: conn.lagMs,
-      asOfLsn: conn.asOfLsn,
+      lagMs: page.lagMs,
+      asOfLsn: page.asOfLsn,
     });
   } catch (error) {
     console.error('[History] Error querying events:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  } finally {
-    conn.release();
+    if (!res.headersSent) res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -241,7 +191,7 @@ router.get('/events', async (req: Request, res: Response) => {
  *
  * Get all events for a specific emergency request across local and peer sources.
  */
-router.get('/events/:requestId', async (req: Request, res: Response) => {
+router.get('/events/:requestId', validate({ params: historyRequestParamsSchema }), async (req: Request, res: Response) => {
   try {
     const { requestId } = req.params;
     const events = eventHistoryStore.filter((e) => e.requestId === requestId);
@@ -263,7 +213,7 @@ router.get('/events/:requestId', async (req: Request, res: Response) => {
  * Merged cross-border timeline with explicit provenance demarcation.
  * Flagged for tamper evidence and peer custody tracking.
  */
-router.get('/timeline/:requestId', async (req: Request, res: Response) => {
+router.get('/timeline/:requestId', validate({ params: historyRequestParamsSchema }), async (req: Request, res: Response) => {
   try {
     const { requestId } = req.params;
     const events = eventHistoryStore.filter((e) => e.requestId === requestId);
@@ -333,6 +283,47 @@ router.get('/stats', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('[History] Error fetching stats:', error);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+function cascadeStatusFromEvents(events: Array<{ eventType?: string; topics?: string[]; type?: string }>) {
+  const names = events.map((e) => String(e.eventType || e.type || e.topics?.[0] || '').toLowerCase());
+  const has = (needle: string) => names.some((n) => n.includes(needle));
+  if (has('maintainer') && (has('payout') || has('fee') || has('disburse'))) return 'fee-settled';
+  if (has('incident_payout')) return 'disbursed';
+  if (has('dao_grant_released')) return 'released';
+  if (has('grant_cascade')) return 'executing';
+  return 'proposed';
+}
+
+router.get('/cascade/:proposalId', async (req: Request, res: Response) => {
+  const proposalId = String(req.params.proposalId || '');
+  const conn = await getHistoryConn(REPLICA_LAG_BUDGET_MS);
+  try {
+    if (conn.isStale) return staleResponse(res, conn);
+    let events: Array<Record<string, unknown>> = eventHistoryStore.filter((ev) =>
+      JSON.stringify(ev).includes(proposalId),
+    );
+    if (conn.client && typeof conn.client.query === 'function') {
+      const result = await conn.client.query(
+        `SELECT ledger_seq, tx_hash, event_index, contract_id, event_type, topics, data
+         FROM event_index
+         WHERE data::text LIKE $1
+         ORDER BY ledger_seq ASC, event_index ASC
+         LIMIT 200`,
+        [`%${proposalId}%`],
+      );
+      if (Array.isArray(result?.rows) && result.rows.length > 0) {
+        events = parseMultiContractEvents(result.rows as Array<Record<string, unknown>>);
+      }
+    }
+    const status = cascadeStatusFromEvents(events as Array<{ eventType?: string; topics?: string[] }>);
+    res.json({ proposalId, status, events, confirmed: status === 'disbursed' || status === 'fee-settled' });
+  } catch (error) {
+    console.error('[History] cascade lookup failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  } finally {
+    conn.client?.release?.();
   }
 });
 

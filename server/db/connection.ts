@@ -14,7 +14,7 @@
  *  - PG_IDLE_TIMEOUT_MS (default 30000)
  */
 
-import { getPoolManager, resetPoolManager, MAX_CONNECTIONS, IDLE_TIMEOUT_MS, PoolManager } from './poolManager.js';
+import { getPoolManager, resetPoolManager, MAX_CONNECTIONS, IDLE_TIMEOUT_MS, PoolManager } from './poolManager.ts';
 
 let pgPool: PoolManager | null = null;
 
@@ -32,21 +32,24 @@ function resolveIdleTimeout(): number {
   return IDLE_TIMEOUT_MS;
 }
 
-async function createPgClient(): Promise<import('./poolManager.js').PooledClient> {
-  // Attempt to use real `pg` Pool if available and DATABASE_URL set
+async function createPgClient(): Promise<import('./poolManager.ts').PooledClient> {
   const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
   if (url) {
-    try {
-      const pgMod: unknown = await import('pg').catch(() => null);
-      const Pool = (pgMod as { Pool?: new (cfg: unknown) => unknown })?.Pool;
-      if (Pool) {
-        // Lazy realPool is cached outside to avoid per-client construction
-        // We delegate: create a thin wrapper around pool.connect()
-        // but for simplicity fall back to mock when pg not configured
-      }
-    } catch {}
+    const { Client } = await import('pg');
+    const client = new Client({ connectionString: url });
+    await client.connect();
+    const now = Date.now();
+    return {
+      id: `pg-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: now,
+      lastUsedAt: now,
+      state: 'idle',
+      query: (sql, params) => client.query(sql, params),
+      release() {},
+      end: () => client.end(),
+    };
   }
-  // Fallback mock — guarantees tests never need a live DB
+  // Fallback mock for tests and local runs without a database URL.
   const id = `conn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   return {
     id,
@@ -83,7 +86,7 @@ export async function getClient() {
   return getPool().acquire();
 }
 
-export function releaseClient(client: import('./poolManager.js').PooledClient): void {
+export function releaseClient(client: import('./poolManager.ts').PooledClient): void {
   getPool().release(client);
 }
 
@@ -92,7 +95,7 @@ export function releaseClient(client: import('./poolManager.js').PooledClient): 
  * statements (VACUUM, REINDEX CONCURRENTLY) can't run inside a transaction and
  * are long-lived, so they get their own client instead of the shared query path.
  */
-export async function withClient<T>(fn: (client: import('./poolManager.js').PooledClient) => Promise<T>): Promise<T> {
+export async function withClient<T>(fn: (client: import('./poolManager.ts').PooledClient) => Promise<T>): Promise<T> {
   const client = await getClient();
   try {
     return await fn(client);
@@ -179,21 +182,43 @@ export async function getAsOfLsn(): Promise<string> {
   }
 }
 
+/** Default history read budget (ISP-065 "Lagging" tier starts here). */
+export const REPLICA_LAG_BUDGET_MS = 10_000;
+/** ISP-065 "Severe" tier: stale badge + dispatch confirmation override. */
+export const SEVERE_REPLICA_LAG_MS = 30_000;
+
+export type ReplicaLagTier = 'normal' | 'lagging' | 'severe';
+
+/**
+ * Maps replay lag onto the ISP-065 load-shedding table. Pure so the routing
+ * decision can be unit tested without a database.
+ *   <= budget           -> normal   (read replica)
+ *   budget .. severe    -> lagging  (primary reserve, else HTTP 209)
+ *   > severe            -> severe   (primary reserve, else HTTP 209; UI confirms dispatch)
+ */
+export function classifyReplicaLag(lagMs: number, lagBudgetMs = REPLICA_LAG_BUDGET_MS): ReplicaLagTier {
+  if (!Number.isFinite(lagMs) || lagMs <= lagBudgetMs) return 'normal';
+  if (lagMs <= Math.max(SEVERE_REPLICA_LAG_MS, lagBudgetMs)) return 'lagging';
+  return 'severe';
+}
+
 export interface HistoryConnectionResult {
-  client: import('./poolManager.js').PooledClient | null;
+  client: import('./poolManager.ts').PooledClient | null;
   isReplica: boolean;
   isReserve: boolean;
   isStale: boolean;
   lagMs: number;
+  tier: ReplicaLagTier;
   asOfLsn: string;
   release: () => void;
 }
 
-export async function getHistoryConn(lagBudgetMs = 10000): Promise<HistoryConnectionResult> {
+export async function getHistoryConn(lagBudgetMs = REPLICA_LAG_BUDGET_MS): Promise<HistoryConnectionResult> {
   const lagMs = await getReplicationLagMs();
   const asOfLsn = await getAsOfLsn();
+  const tier = classifyReplicaLag(lagMs, lagBudgetMs);
 
-  if (lagMs <= lagBudgetMs) {
+  if (tier === 'normal') {
     const client = await getClient();
     return {
       client,
@@ -201,6 +226,7 @@ export async function getHistoryConn(lagBudgetMs = 10000): Promise<HistoryConnec
       isReserve: false,
       isStale: false,
       lagMs,
+      tier,
       asOfLsn,
       release: () => releaseClient(client),
     };
@@ -215,6 +241,7 @@ export async function getHistoryConn(lagBudgetMs = 10000): Promise<HistoryConnec
       isReserve: true,
       isStale: false,
       lagMs,
+      tier,
       asOfLsn,
       release: () => getPool().releasePrimaryReserve(reserveClient),
     };
@@ -226,6 +253,7 @@ export async function getHistoryConn(lagBudgetMs = 10000): Promise<HistoryConnec
       isReserve: false,
       isStale: true,
       lagMs,
+      tier,
       asOfLsn,
       release: () => {},
     };
@@ -252,7 +280,7 @@ export async function migrate(options: {
   runner?: { name: string; query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> };
   log?: (message: string, ...args: unknown[]) => void;
 } = {}): Promise<MigrationRunReportShape> {
-  const { runMigrations } = await import('./migrator.js');
+  const { runMigrations } = await import('./migrator.ts');
   return runMigrations(options);
 }
 
@@ -265,6 +293,6 @@ export interface MigrationRunReportShape {
 }
 
 export async function migrateAtStartup(): Promise<MigrationRunReportShape> {
-  const { runMigrationsAtStartup } = await import('./migrator.js');
+  const { runMigrationsAtStartup } = await import('./migrator.ts');
   return runMigrationsAtStartup();
 }
