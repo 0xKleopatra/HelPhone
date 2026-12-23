@@ -48,17 +48,53 @@ export function createTelemetryWorkerProtocol(options = {}) {
     queueDrops: 0,
     maxQueueDepth: 0,
     parseMs: 0,
+    fallbacks: 0,
+    schemaVersionErrors: 0,
+    decoderBatches: { wasm: 0, js: 0 },
   };
+
+  function parserIdentity() {
+    if (typeof parser.getIdentity === 'function') return parser.getIdentity();
+    if (parser.identity) return parser.identity;
+    return {
+      decoder: parser.decoder ?? parser.mode ?? 'js',
+      schemaVersion: parser.schemaVersion ?? null,
+      wasmHash: parser.wasmHash ?? null,
+    };
+  }
+
+  function fallbackFromFrames(frames) {
+    if (!frames) return null;
+    if (frames.fallbackError) return frames.fallbackError;
+    return null;
+  }
+
+  function fallbackDetails(error) {
+    if (!error) return null;
+    return {
+      errorClass: error.errorClass || error.name || 'WasmTrapFallback',
+      decoder: error.decoder ?? 'js',
+      schemaVersion: error.schemaVersion ?? null,
+      wasmHash: error.wasmHash ?? null,
+      details: error.details || error.telemetry || null,
+    };
+  }
 
   parser.init?.().then(
     () => {
       ready = true;
-      postMessage({ type: 'telemetry:ready', mode: parser.mode, stats: snapshot() });
+      postMessage({ type: 'telemetry:ready', mode: parser.mode, identity: parserIdentity(), stats: snapshot() });
     },
     (error) => {
       // JS fallback remains active; report but do not fail the worker.
       ready = true;
-      postMessage({ type: 'telemetry:ready', mode: 'js', error: String(error?.message || error) });
+      postMessage({
+        type: 'telemetry:ready',
+        mode: 'js',
+        identity: { decoder: 'js', schemaVersion: parser.schemaVersion ?? null, wasmHash: parser.wasmHash ?? null },
+        error: String(error?.message || error),
+        errorClass: error?.errorClass || error?.name || 'WasmTrapFallback',
+      });
     },
   );
 
@@ -71,6 +107,10 @@ export function createTelemetryWorkerProtocol(options = {}) {
       paused,
       lowRes,
       queueDepth: queue.length,
+      identity: parserIdentity(),
+      fallbacks: stats.fallbacks,
+      schemaVersionErrors: stats.schemaVersionErrors,
+      decoderBatches: { ...stats.decoderBatches },
     };
   }
 
@@ -123,6 +163,15 @@ export function createTelemetryWorkerProtocol(options = {}) {
           const frames = parser.parseBatch(message.buffer, message.count, { stopOnError: false, reuse: true, reuseArray: true });
           stats.parsed += frames.length;
           stats.parseMs += now() - started;
+          const fallbackError = fallbackFromFrames(frames);
+          const identity = parserIdentity();
+          if (identity.decoder === 'wasm' || identity.decoder === 'js') {
+            stats.decoderBatches[identity.decoder] = (stats.decoderBatches[identity.decoder] || 0) + 1;
+          }
+          if (fallbackError) {
+            stats.fallbacks++;
+            stats.errors++;
+          }
 
           // Low-res mode: drop heartbeat frames before they cross the worker
           // boundary. Normal + critical frames still flow.
@@ -140,14 +189,24 @@ export function createTelemetryWorkerProtocol(options = {}) {
             id: message.id,
             frames: filtered,
             shed: frames.length - filtered.length,
+            identity,
+            errorClass: fallbackError ? (fallbackError.errorClass || 'WasmTrapFallback') : null,
+            fallback: fallbackDetails(fallbackError),
             stats: snapshot(),
           });
         } catch (error) {
           stats.errors++;
+          const errorClass = error?.errorClass || error?.name || 'BinaryParseError';
+          if (errorClass === 'SchemaVersionError') stats.schemaVersionErrors++;
           postMessage({
             type: 'telemetry:error',
             id: message.id,
             message: String(error?.message || error),
+            errorClass,
+            decoder: error?.decoder ?? parserIdentity().decoder ?? 'js',
+            schemaVersion: error?.schemaVersion ?? error?.got ?? parser.schemaVersion ?? null,
+            wasmHash: error?.wasmHash ?? parser.wasmHash ?? null,
+            details: error?.details || error?.telemetry || null,
           });
         }
       }
@@ -162,7 +221,7 @@ export function createTelemetryWorkerProtocol(options = {}) {
 
     switch (message.type) {
       case 'telemetry:init':
-        postMessage({ type: 'telemetry:ready', mode: parser.mode, stats: snapshot() });
+        postMessage({ type: 'telemetry:ready', mode: parser.mode, identity: parserIdentity(), stats: snapshot() });
         return true;
 
       case 'telemetry:parse':

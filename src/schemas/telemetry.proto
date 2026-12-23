@@ -55,4 +55,7 @@ message TelemetryFrame {
   uint32 seq = 1;
   double sent_at_ms = 2;
   repeated MapObject objects = 3;
+  // Mandatory wire schema version header. Readers reject frames with a
+  // missing or mismatched value instead of decoding as a default.
+  uint32 schema_version = 4;
 }

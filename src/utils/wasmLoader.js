@@ -263,7 +263,9 @@ async function fetchBytes(url, fetchImpl, timeoutMs) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const response = await fetchImpl(url, { signal: controller?.signal, cache: 'force-cache' });
+    // Never force the HTTP cache: callers key persistent caches by hash, and an
+    // unversioned URL must reflect a new build on the very next reload.
+    const response = await fetchImpl(url, { signal: controller?.signal, cache: 'no-store' });
     if (!response.ok) throw new Error(`fetch ${url} failed: HTTP ${response.status}`);
     return new Uint8Array(await response.arrayBuffer());
   } catch (error) {
@@ -274,7 +276,7 @@ async function fetchBytes(url, fetchImpl, timeoutMs) {
   }
 }
 
-export function loadVerifiedWasm({
+export async function loadVerifiedWasm({
   url,
   bytes,
   expectedSha256,
@@ -283,22 +285,34 @@ export function loadVerifiedWasm({
   cache: useCache = true,
   imports = {},
 } = {}) {
-  const key = url || (bytes ? `inline:${bytes.byteLength}` : '');
-  if (!key) return Promise.reject(new TypeError('loadVerifiedWasm requires url or bytes'));
+  if (!url && !bytes) throw new TypeError('loadVerifiedWasm requires url or bytes');
+  const expected = expectedSha256 ? String(expectedSha256).trim().toLowerCase() : '';
+  const raw = bytes ? toBytes(bytes) : null;
+  // Inline bytes are keyed by content hash (not just length) so an old WASM
+  // byte buffer cannot satisfy a cache lookup for new schema bytes.
+  const rawHash = raw ? await sha256Hex(raw) : '';
+  const key = raw
+    ? `inline:${rawHash}`
+    : `${url}|sha256:${expected || 'unverified'}`;
   if (useCache && cache.has(key)) return cache.get(key);
 
   const promise = (async () => {
-    const raw = bytes ? toBytes(bytes) : await fetchBytes(url, fetchImpl, timeoutMs);
-    if (expectedSha256) {
-      const actual = await sha256Hex(raw);
-      if (actual !== String(expectedSha256).trim().toLowerCase()) {
-        throw new WasmIntegrityError(
-          `WASM integrity mismatch for ${key}: expected ${expectedSha256}, got ${actual}`,
-        );
-      }
+    const data = raw ?? await fetchBytes(url, fetchImpl, timeoutMs);
+    const actual = raw ? rawHash : await sha256Hex(data);
+    if (expected && actual !== expected) {
+      throw new WasmIntegrityError(
+        `WASM integrity mismatch for ${key}: expected ${expected}, got ${actual}`,
+      );
     }
-    const { instance, module } = await WebAssembly.instantiate(raw, imports);
-    return { instance, module, exports: instance.exports, bytes: raw, verified: Boolean(expectedSha256) };
+    const { instance, module } = await WebAssembly.instantiate(data, imports);
+    return {
+      instance,
+      module,
+      exports: instance.exports,
+      bytes: data,
+      sha256: actual,
+      verified: Boolean(expected),
+    };
   })();
 
   if (useCache) {

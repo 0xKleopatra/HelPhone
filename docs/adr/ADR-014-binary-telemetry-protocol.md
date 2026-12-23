@@ -4,12 +4,17 @@
 |---|---|
 | Status | Proposed (feasibility spike [#614](https://github.com/Hel-Phone/HelPhone/issues/614)) |
 | Date | 2026-09-24 |
-| Evidence | [Deserialization throughput & GC report](../spikes/614-binary-serialization-report.md) · [Node](../spikes/results/binary-serialization.json), [browser](../spikes/results/binary-serialization-browser.json), [4× CPU](../spikes/results/binary-serialization-browser-cpu4x.json), [conformance](../spikes/results/binary-conformance.json) |
+| Evidence | [Deserialization throughput & GC report](../spikes/614-binary-serialization-report.md) · [Node](../spikes/results/binary-serialization.json), [browser](../spikes/results/binary-serialization-browser.json), [4× CPU](../spikes/results/binary-serialization-browser-cpu4x.json), [legacy conformance](../spikes/results/binary-conformance.json), [schema-v1 cross-runtime conformance](../spikes/results/binary-conformance-v2.json) |
 
 **Evidence check:** `binary-serialization.json#/meta/rate = 10000`
 **Evidence check:** `binary-serialization-browser.json#/meta/rate = 10000`
 **Evidence check:** `binary-serialization-browser-cpu4x.json#/meta/rate = 10000`
 **Evidence check:** `binary-conformance.json#/cases/empty frame/flatbuffers/bytes/ours = 48`
+**Evidence check:** `binary-conformance-v2.json#/corpus/total = 66`
+**Evidence check:** `binary-conformance-v2.json#/corpus/fuzz = 31`
+**Evidence check:** `binary-conformance-v2.json#/reference/protobufVectorsChecked = 9`
+**Evidence check:** `binary-conformance-v2.json#/surge/frames = 8192`
+**Evidence check:** `binary-conformance-v2.json#/surge/memoryTrace/peakBytes = 1966080`
 | Prototype | `src/schemas/telemetry.{fbs,capnp,proto}`, `src/utils/binaryParser.js`, `src/utils/binaryParserWasm.js`, `src/wasm/telemetry_reader/`, `src/components/TelemetryLab.jsx` (route `/lab/telemetry-bench`) |
 
 ## Context
@@ -54,6 +59,16 @@ High-frequency map updates (responder pins, trajectories, SOS requests) are sent
 | Cap'n Proto | Equivalent on the numbers (1.3–2× faster readers, same size); rejected on JS ecosystem maturity. Revisit if the producer is Rust/C++. |
 | WASM (Rust) reader | Rejected: 1.2–1.9× slower than JS for FlatBuffers and 1.1–2.7× for Cap'n Proto, because of the copy into linear memory. |
 | Official `flatbuffers` runtime on the render path | Rejected for the hottest loop only (7–10× slower); used everywhere else. |
+
+## Schema-v1 conformance amendment (2026-12-23, issue #684)
+
+All three reference IDLs now carry a mandatory `schemaVersion`/`schema_version` field (version 1). The 40-byte worker frame's existing version byte is the same protocol version. JavaScript, the Rust reader, and the browser/WASM wrapper reject absent or mismatched versions with typed `SchemaVersionError` diagnostics containing `{ expected, got, decoder, wasmHash }`; a trap fallback is reported separately as `WasmTrapFallback` and is not treated as a successful WASM decode. The application continues to use the JS zero-copy reader for the hot render path unless WASM is explicitly selected; the WASM reader remains an independently checked decoder, not a reason to change the performance decision above.
+
+The frozen corpus at `test/fixtures/binary-conformance-corpus.tsv` is consumed by the Node/browser harness and native Rust tests. The December 2026 run checks 66 vectors (31 fuzz/malformed/version vectors); Node JS, Node WASM, browser JS, browser WASM and native Rust tests report no corpus mismatches. An 8,192-frame surge vector (327,680 bytes) decodes in both JS and WASM. The measured WASM memory peak was 1,966,080 bytes, leaving 534,904,832 bytes under the configured 512 MiB cap. See [the reproducible result](../spikes/results/binary-conformance-v2.json).
+
+WASM requests are keyed by artifact SHA-256 and schema version in both the loader and service-worker cache. The service worker verifies the fetched body before caching, purges prior same-path versions after a verified update, and claims clients on activation. Offline devices may continue using a compatible cached schema version; an incompatible artifact is rejected rather than decoding new payloads with stale code.
+
+**Performance limitation:** the conformance run is a correctness/memory smoke test, not the Moto G4 p95 benchmark. The existing 614 baseline was not rerun under identical throttling in this environment, so the ≤10% browser p95 regression criterion remains unverified and must be measured on the named device profile before claiming that acceptance item.
 
 ## Consequences
 

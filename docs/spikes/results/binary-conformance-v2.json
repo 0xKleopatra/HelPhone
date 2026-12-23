@@ -1,0 +1,227 @@
+{
+  "generatedAt": "2026-12-23T10:42:49.833Z",
+  "versions": {
+    "node": "v22.22.0",
+    "schemaVersion": 1,
+    "wasmSha256": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+  },
+  "corpus": {
+    "total": 66,
+    "fuzz": 31,
+    "nonFuzz": 35
+  },
+  "node": {
+    "vectors": 66,
+    "checked": 66,
+    "failures": []
+  },
+  "rustNative": {
+    "ok": true,
+    "corpus": 66,
+    "command": "cargo test --manifest-path src/wasm/telemetry_reader/Cargo.toml --offline"
+  },
+  "browser": {
+    "js": {
+      "checked": 66,
+      "failed": []
+    },
+    "wasm": {
+      "checked": 51,
+      "failed": [],
+      "identity": {
+        "decoder": "wasm",
+        "schemaVersion": 1,
+        "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+      },
+      "versionMismatchTelemetry": [
+        {
+          "vector": "frame/version-2",
+          "errorClass": "SchemaVersionError",
+          "expected": 1,
+          "got": 2,
+          "decoder": "wasm",
+          "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3",
+          "details": {
+            "expected": 1,
+            "got": 2,
+            "decoder": "wasm",
+            "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+          }
+        },
+        {
+          "vector": "frame/version-0",
+          "errorClass": "SchemaVersionError",
+          "expected": 1,
+          "got": 0,
+          "decoder": "wasm",
+          "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3",
+          "details": {
+            "expected": 1,
+            "got": 0,
+            "decoder": "wasm",
+            "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+          }
+        },
+        {
+          "vector": "flatbuffers/version-2",
+          "errorClass": "SchemaVersionError",
+          "expected": 1,
+          "got": 2,
+          "decoder": "wasm",
+          "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3",
+          "details": {
+            "expected": 1,
+            "got": 2,
+            "decoder": "wasm",
+            "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+          }
+        },
+        {
+          "vector": "flatbuffers/version-0",
+          "errorClass": "SchemaVersionError",
+          "expected": 1,
+          "got": 0,
+          "decoder": "wasm",
+          "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3",
+          "details": {
+            "expected": 1,
+            "got": 0,
+            "decoder": "wasm",
+            "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+          }
+        },
+        {
+          "vector": "flatbuffers/fuzz/schema-2",
+          "errorClass": "SchemaVersionError",
+          "expected": 1,
+          "got": 2,
+          "decoder": "wasm",
+          "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3",
+          "details": {
+            "expected": 1,
+            "got": 2,
+            "decoder": "wasm",
+            "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+          }
+        },
+        {
+          "vector": "flatbuffers/fuzz/schema-slot-removed",
+          "errorClass": "SchemaVersionError",
+          "expected": 1,
+          "got": 0,
+          "decoder": "wasm",
+          "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3",
+          "details": {
+            "expected": 1,
+            "got": 0,
+            "decoder": "wasm",
+            "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+          }
+        },
+        {
+          "vector": "flatbuffers/fuzz/vtable-shrunk",
+          "errorClass": "SchemaVersionError",
+          "expected": 1,
+          "got": 0,
+          "decoder": "wasm",
+          "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3",
+          "details": {
+            "expected": 1,
+            "got": 0,
+            "decoder": "wasm",
+            "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+          }
+        },
+        {
+          "vector": "capnp/version-2",
+          "errorClass": "SchemaVersionError",
+          "expected": 1,
+          "got": 2,
+          "decoder": "wasm",
+          "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3",
+          "details": {
+            "expected": 1,
+            "got": 2,
+            "decoder": "wasm",
+            "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+          }
+        }
+      ]
+    },
+    "protobuf": {
+      "jsChecked": 15,
+      "failed": []
+    },
+    "surge": {
+      "count": 8192,
+      "bytes": 327680,
+      "wasmMs": 6.4,
+      "wasmError": null,
+      "jsWasmMatch": true,
+      "mismatchAt": null,
+      "first": "1|1|heartbeat|0|0|427a0c4506c00000|401a178a66f34a23|400b0087cec4d35a|40400000|location",
+      "last": "1|2|critical|1|8191|427a0c4508bff000|401a1d7c74ea2b6b|400b09a9f93c5879|41600000|beacon",
+      "expectedFirst": "1|1|heartbeat|0|0|427a0c4506c00000|401a178a66f34a23|400b0087cec4d35a|40400000|location",
+      "expectedLast": "1|2|critical|1|8191|427a0c4508bff000|401a1d7c74ea2b6b|400b09a9f93c5879|41600000|beacon",
+      "identity": {
+        "decoder": "wasm",
+        "schemaVersion": 1,
+        "wasmHash": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3"
+      },
+      "memoryTrace": {
+        "label": "telemetry_reader.parser",
+        "limitBytes": 536870912,
+        "limitPages": 8192,
+        "initialPages": 30,
+        "currentPages": 30,
+        "peakPages": 30,
+        "peakBytes": 1966080,
+        "currentBytes": 1966080,
+        "headroomBytes": 534904832,
+        "growEvents": 0,
+        "events": []
+      },
+      "headroomBytes": 534904832,
+      "limitBytes": 536870912,
+      "peakBytes": 1966080
+    },
+    "browser": {
+      "wasmSha256": "97c6e82fef60b8c6f1d6d1d78278a6b3aca9e675cee2447014fab13fadbb4dc3",
+      "crossOriginIsolated": true,
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36"
+    },
+    "ok": true
+  },
+  "surge": {
+    "frames": 8192,
+    "bytes": 327680,
+    "wasmMs": 4.33,
+    "jsMs": 13.64,
+    "wasmError": null,
+    "parity": true,
+    "first": "1|1|heartbeat|0|0|427a0c4506c00000|401a178a66f34a23|400b0087cec4d35a|40400000|location",
+    "last": "1|2|critical|1|8191|427a0c4508bff000|401a1d7c74ea2b6b|400b09a9f93c5879|41600000|beacon",
+    "expectedFirst": "1|1|heartbeat|0|0|427a0c4506c00000|401a178a66f34a23|400b0087cec4d35a|40400000|location",
+    "expectedLast": "1|2|critical|1|8191|427a0c4508bff000|401a1d7c74ea2b6b|400b09a9f93c5879|41600000|beacon",
+    "memoryTrace": {
+      "label": "telemetry_reader.parser",
+      "limitBytes": 536870912,
+      "limitPages": 8192,
+      "initialPages": 30,
+      "currentPages": 30,
+      "peakPages": 30,
+      "peakBytes": 1966080,
+      "currentBytes": 1966080,
+      "headroomBytes": 534904832,
+      "growEvents": 0,
+      "events": []
+    },
+    "under512MiB": true
+  },
+  "reference": {
+    "protoc": "libprotoc 3.21.12",
+    "protobufVectorsChecked": 9,
+    "failures": []
+  },
+  "ok": true
+}

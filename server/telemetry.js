@@ -125,6 +125,11 @@ export class TelemetryReceiver {
     this.exported = 0;
     this.exportFailed = 0;
     this.dropped = 0;
+    this.decoderCounts = { wasm: 0, js: 0 };
+    this.fallbackCount = 0;
+    this.schemaVersionFailures = 0;
+    this.failuresByDecoder = { wasm: 0, js: 0 };
+    this.lastIdentity = null;
     this.droppedReasons = {
       overflow_heartbeat: 0,
       overflow_normal: 0,
@@ -153,6 +158,7 @@ export class TelemetryReceiver {
     let accepted = 0;
     let rejected = 0;
     for (const span of incoming) {
+      if (span && typeof span === 'object') this.recordDecoderTelemetry(span);
       if (!span || typeof span.name !== 'string' || hasPlaintextCoords(span) || !verifyIngestChecksum(span)) {
         this.droppedReasons.invalid++;
         this.dropped++;
@@ -183,6 +189,51 @@ export class TelemetryReceiver {
     }
 
     return { accepted, dropped: rejected, status, retryAfter };
+  }
+
+  /**
+   * Decoder identity and WASM->JS trap fallback reporting from the telemetry
+   * worker. Keeps counted batches and failures split by decoder so dashboards
+   * can separate WASM failures from ordinary JS parse failures.
+   */
+  recordDecoderTelemetry(span) {
+    const attributes = span?.attributes && typeof span.attributes === 'object' ? span.attributes : {};
+    const rawDecoder = attributes['helphone.decoder'] ?? span.decoder;
+    const decoder = rawDecoder === 'wasm' ? 'wasm' : rawDecoder === 'js' ? 'js' : null;
+    const errorClass = attributes['helphone.errorClass'] ?? span.errorClass ?? null;
+    const schemaVersion = attributes['helphone.schemaVersion'] ?? span.schemaVersion ?? null;
+    const wasmHash = attributes['helphone.wasmHash'] ?? span.wasmHash ?? null;
+    if (decoder) {
+      this.decoderCounts[decoder] = (this.decoderCounts[decoder] || 0) + 1;
+      this.lastIdentity = { decoder, schemaVersion, wasmHash };
+      inc('helphone_telemetry_decoder_spans_total', { decoder }, 1);
+    }
+    if (errorClass) {
+      const failureClass = String(errorClass);
+      if (failureClass === 'WasmTrapFallback') {
+        this.fallbackCount++;
+        // The fallback error is a WASM trap, even though JS completed decode.
+        this.failuresByDecoder.wasm++;
+        inc('helphone_telemetry_fallbacks_total', {
+          from: 'wasm',
+          to: 'js',
+          schema_version: schemaVersion == null ? 'unknown' : String(schemaVersion),
+        });
+        inc('helphone_telemetry_failures_total', { decoder: 'wasm', error_class: failureClass });
+      } else {
+        const failureDecoder = decoder === 'wasm' ? 'wasm' : 'js';
+        this.failuresByDecoder[failureDecoder]++;
+        if (failureClass === 'SchemaVersionError') {
+          this.schemaVersionFailures++;
+          inc('helphone_telemetry_schema_version_failures_total', {
+            decoder: failureDecoder,
+            expected: attributes['helphone.expected'] != null ? String(attributes['helphone.expected']) : 'unknown',
+            got: attributes['helphone.got'] != null ? String(attributes['helphone.got']) : (schemaVersion == null ? 'unknown' : String(schemaVersion)),
+          });
+        }
+        inc('helphone_telemetry_failures_total', { decoder: failureDecoder, error_class: failureClass });
+      }
+    }
   }
 
   admit(span) {
@@ -292,6 +343,11 @@ export class TelemetryReceiver {
       exported: this.exported,
       exportFailed: this.exportFailed,
       dropped: this.dropped,
+      decoderCounts: { ...this.decoderCounts },
+      fallbackCount: this.fallbackCount,
+      schemaVersionFailures: this.schemaVersionFailures,
+      failuresByDecoder: { ...this.failuresByDecoder },
+      lastIdentity: this.lastIdentity ? { ...this.lastIdentity } : null,
       droppedReasons: { ...this.droppedReasons },
       conservation: {
         receivedOk: this.received === this.admitted + this.rejected,

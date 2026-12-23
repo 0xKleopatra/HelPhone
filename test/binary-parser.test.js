@@ -44,16 +44,17 @@ function edgeObject(overrides = {}) {
 }
 
 const FRAMES = {
-  empty: { seq: 0, sentAtMs: 0, objects: [] },
+  empty: { seq: 0, sentAtMs: 0, schemaVersion: 1, objects: [] },
   edge: {
     seq: 0xffffffff,
     sentAtMs: 1_790_000_000_000.5,
+    schemaVersion: 1,
     objects: [
       edgeObject(),
       edgeObject({ id: 0, kind: 0, status: 0, priority: 0, latE6: 0, lngE6: 0, headingCdeg: 0, speedCms: 0, etaSeconds: 0, requestId: 0, tsMs: 0, emergencyType: "", responder: "", trail: new Int32Array(0) }),
     ],
   },
-  generated: { seq: 42, sentAtMs: 1_790_000_000_123, objects: generateMapObjects(300, { seed: 9 }) },
+  generated: { seq: 42, sentAtMs: 1_790_000_000_123, schemaVersion: 1, objects: generateMapObjects(300, { seed: 9 }) },
 };
 
 describe("round trips", () => {
@@ -243,7 +244,7 @@ describe("Protocol Buffers", () => {
   it("skips unknown fields and accepts unpacked repeated trail values", () => {
     // MapObject { id: 7, <field 99 varint 5>, trail: -3 (unpacked), trail: 4 (unpacked) }
     const obj = [0x08, 7, 0x98, 0x06, 5, 0x70, 5, 0x70, 8];
-    const bytes = Uint8Array.from([0x1a, obj.length, ...obj]);
+    const bytes = Uint8Array.from([0x1a, obj.length, ...obj, 0x20, 1]);
     const o = decodeProtobuf(bytes).objects[0];
     expect(o.id).toBe(7);
     expect(Array.from(o.trail)).toEqual([-3, 4]);
@@ -252,7 +253,7 @@ describe("Protocol Buffers", () => {
   it("accepts 10-byte varints for 32-bit fields", () => {
     // heading_cdeg written as a sign-extended int32 by a lenient encoder
     const obj = [0x38, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
-    const o = decodeProtobuf(Uint8Array.from([0x1a, obj.length, ...obj])).objects[0];
+    const o = decodeProtobuf(Uint8Array.from([0x1a, obj.length, ...obj, 0x20, 1])).objects[0];
     expect(o.headingCdeg).toBe(0xffffffff);
   });
 

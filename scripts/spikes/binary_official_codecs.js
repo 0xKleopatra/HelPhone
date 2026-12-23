@@ -19,9 +19,47 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { encodeFrame } from "../../src/utils/binaryParser.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const SCHEMA_DIR = join(ROOT, "src/schemas");
+
+
+/** Surge reproduction size: p99 field batch (4096) x 2 = 8,192 frames. */
+export const SURGE_FRAMES = 8192;
+export const SURGE_FRAME_BYTES = 40;
+
+/**
+ * Encodes the deterministic surge batch used by the memory/conformance
+ * repro (`require('./scripts/spikes/binary_official_codecs.js').encodeSurgeBatch(8192)`).
+ * Returns a Node Buffer of `count * 40` frame-protocol bytes.
+ */
+export function encodeSurgeBatch(count = SURGE_FRAMES) {
+  const total = Math.max(0, Math.floor(Number(count) || 0));
+  const out = Buffer.allocUnsafe(total * SURGE_FRAME_BYTES);
+  let state = 0x9e3779b9;
+  const rand = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = 0; i < total; i++) {
+    const frame = encodeFrame({
+      version: 1,
+      kind: (i % 5) + 1,
+      priority: i % 3,
+      flags: i & 1,
+      seq: i >>> 0,
+      ts: 1_790_000_000_000 + i,
+      lat: 6.5244 + (rand() - 0.5) * 0.01,
+      lng: 3.3792 + (rand() - 0.5) * 0.01,
+      accuracy: 3 + (i % 20),
+    });
+    out.set(new Uint8Array(frame), i * SURGE_FRAME_BYTES);
+  }
+  return out;
+}
 
 export const TOOLS = {
   flatc: process.env.FLATC || "flatc",

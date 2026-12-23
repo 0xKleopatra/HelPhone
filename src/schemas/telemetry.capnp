@@ -54,4 +54,7 @@ struct TelemetryFrame {
   seq @0 :UInt32;             # bits[0, 32)
   sentAtMs @1 :Float64;       # bits[64, 128)
   objects @2 :List(MapObject); # ptr[0]
+  # Mandatory wire schema version header. Fills the 32-bit hole left by
+  # sentAtMs's 64-bit alignment: bits[32, 64).
+  schemaVersion @3 :UInt32;   # bits[32, 64)
 }

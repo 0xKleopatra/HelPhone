@@ -8,6 +8,8 @@
 
 const REKOR_URL = "https://rekor.sigstore.dev/api/v1/log/entries";
 
+import { getDecoderDiagnostics, refusalFromDiagnostics } from "./telemetryDiagnostics.js";
+
 export async function sha256Hex(data) {
   const buf = await crypto.subtle.digest("SHA-256", data);
   return [...new Uint8Array(buf)]
@@ -39,7 +41,24 @@ export function rekorArtifactHash(entryResponse) {
 export async function verifyProvenance({
   fetchImpl = fetch,
   doc = document,
+  diagnostics,
+  decoderDiagnostics,
+  batchReports,
+  batches,
+  report,
+  batch,
+  state,
+  telemetry,
 } = {}) {
+  // Refuse to attest coordinates from a batch whose schema version check
+  // failed, or that only decoded via a WASM->JS trap fallback. Check both
+  // explicit caller reports and the process-local decoder diagnostics.
+  const supplied = diagnostics ?? decoderDiagnostics ?? batchReports ?? batches ?? report ?? batch ?? state ?? telemetry;
+  const suppliedRefusal = refusalFromDiagnostics(supplied);
+  if (suppliedRefusal) return { status: "unverified", ...suppliedRefusal };
+  const localRefusal = refusalFromDiagnostics(getDecoderDiagnostics());
+  if (localRefusal) return { status: "unverified", ...localRefusal };
+
   try {
     const [provRes, digestsRes] = await Promise.all([
       fetchImpl("/provenance.json", { cache: "no-store" }),

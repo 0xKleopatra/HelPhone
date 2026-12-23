@@ -201,7 +201,7 @@ export class TelemetryPipeline {
   record(input: TelemetrySpanInput): boolean {
     this.produced++;
     const priority = input.priority ?? 'normal';
-    const pressure = this.ring.pressureLevel;
+    const pressure = this.ring.currentPressure;
 
     // 90%+ occupancy: producers shed non-critical work explicitly. Critical
     // dispatch frames keep flowing until the ring itself is entirely critical.

@@ -403,8 +403,19 @@ jobs:
           node-version: 22.x
           cache: 'npm'
 
+      - name: Setup Rust for telemetry reader tests
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
       - name: Install dependencies
         run: npm ci
+
+      - name: Install Chromium for browser/WASM conformance
+        run: npx playwright install --with-deps chromium
+
+      - name: Install protobuf reference compiler
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
       # Closes #588 — blocks PRs introducing typosquatted / hijacked packages.
       - name: Typosquatting gate
@@ -415,9 +426,10 @@ jobs:
       - name: Transitive vulnerability scan
         run: node scripts/transitive-vulnerability-scanner.js
 
-      # Closes #590 — asserts committed ZK WASM artifact hash + flags.
+      # Closes #590 and #684 — checks circuit + telemetry WASM artifacts and
+      # runs the frozen Node/browser/Rust telemetry conformance corpus.
       - name: WASM reproducibility check
-        run: bash scripts/verify-wasm-build.sh
+        run: npm run security:wasm-verify
 
       # Closes #591 — informational health index; never blocks merges.
       - name: Dependency health monitor

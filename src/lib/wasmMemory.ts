@@ -16,6 +16,144 @@ export const MAX_MEMORY_BYTES = 512 * 1024 * 1024; // 512MB
 export const WASM_PAGE_SIZE = 64 * 1024; // 64KB per WASM page
 export const MAX_PAGES = MAX_MEMORY_BYTES / WASM_PAGE_SIZE; // 8192 pages
 
+/**
+ * Resolve the runtime WASM linear-memory budget. `VITE_WASM_MAX_MEMORY_MB` is
+ * injected at build time (vite.config.ts) and follows the same default in Node
+ * harnesses. The 512MB cap is a hard ceiling: deployments may lower it, never
+ * raise it.
+ */
+export function resolveWasmMemoryBudgetMb(
+  raw: unknown = (typeof import.meta !== 'undefined' ? (import.meta as { env?: Record<string, unknown> }).env?.VITE_WASM_MAX_MEMORY_MB : undefined),
+): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 512;
+  return Math.min(512, Math.floor(parsed));
+}
+
+export function wasmMemoryBudgetBytes(raw?: unknown): number {
+  return resolveWasmMemoryBudgetMb(raw) * 1024 * 1024;
+}
+
+export interface MemoryTraceEvent {
+  op: string;
+  format?: string;
+  pagesBefore: number;
+  pagesAfter: number;
+  bytesBefore: number;
+  bytesAfter: number;
+  requestedBytes?: number;
+  status?: number;
+}
+
+export interface MemoryPageTrace {
+  label: string;
+  limitBytes: number;
+  limitPages: number;
+  initialPages: number;
+  currentPages: number;
+  peakPages: number;
+  peakBytes: number;
+  growEvents: number;
+  currentBytes: number;
+  headroomBytes: number;
+  events: MemoryTraceEvent[];
+}
+
+/**
+ * Attach page accounting + the 512MB cap to a WebAssembly.Memory. Every grow
+ * is checked before the engine performs it, so an over-budget request fails
+ * with a typed JS error rather than a browser tab OOM/trap.
+ */
+export function createMemoryPageTrace(memory: WebAssembly.Memory, options: { label?: string; limitBytes?: number } = {}): MemoryPageTrace {
+  const limitBytes = options.limitBytes ?? wasmMemoryBudgetBytes();
+  const limitPages = Math.floor(limitBytes / WASM_PAGE_SIZE);
+  const initialPages = Math.ceil(memory.buffer.byteLength / WASM_PAGE_SIZE);
+  const trace: MemoryPageTrace = {
+    label: options.label ?? 'wasm',
+    limitBytes,
+    limitPages,
+    initialPages,
+    currentPages: initialPages,
+    peakPages: initialPages,
+    peakBytes: initialPages * WASM_PAGE_SIZE,
+    currentBytes: memory.buffer.byteLength,
+    headroomBytes: Math.max(0, limitBytes - memory.buffer.byteLength),
+    growEvents: 0,
+    events: [],
+  };
+  const grow = memory.grow.bind(memory);
+  try {
+    Object.defineProperty(memory, 'grow', {
+      configurable: true,
+      value: (delta: number) => {
+        const pagesBefore = Math.ceil(memory.buffer.byteLength / WASM_PAGE_SIZE);
+        const nextPages = pagesBefore + Number(delta);
+        if (!Number.isFinite(nextPages) || nextPages > limitPages) {
+          throw new RangeError(`WASM memory budget exceeded: ${nextPages} pages > ${limitPages} pages (${limitBytes} bytes cap)`);
+        }
+        const result = grow(delta);
+        const pagesAfter = Math.ceil(memory.buffer.byteLength / WASM_PAGE_SIZE);
+        trace.growEvents++;
+        trace.currentPages = pagesAfter;
+        trace.currentBytes = memory.buffer.byteLength;
+        trace.peakPages = Math.max(trace.peakPages, pagesAfter);
+        trace.peakBytes = trace.peakPages * WASM_PAGE_SIZE;
+        trace.headroomBytes = Math.max(0, limitBytes - trace.currentBytes);
+        if (trace.events.length < 256) {
+          trace.events.push({
+            op: 'grow',
+            pagesBefore,
+            pagesAfter,
+            bytesBefore: pagesBefore * WASM_PAGE_SIZE,
+            bytesAfter: pagesAfter * WASM_PAGE_SIZE,
+          });
+        }
+        return result;
+      },
+    });
+  } catch {
+    // Some engines expose grow as non-configurable; accounting still reads current pages.
+  }
+  return trace;
+}
+
+/** Record a non-growth operation (layout/copy/error) in a memory trace. */
+export function traceMemoryOp(
+  trace: MemoryPageTrace,
+  memory: WebAssembly.Memory,
+  op: string,
+  extra: Partial<MemoryTraceEvent> = {},
+): void {
+  const pages = Math.ceil(memory.buffer.byteLength / WASM_PAGE_SIZE);
+  trace.currentPages = pages;
+  trace.currentBytes = memory.buffer.byteLength;
+  trace.peakPages = Math.max(trace.peakPages, pages);
+  trace.peakBytes = trace.peakPages * WASM_PAGE_SIZE;
+  trace.headroomBytes = Math.max(0, trace.limitBytes - trace.currentBytes);
+  if (trace.events.length < 256) {
+    trace.events.push({
+      op,
+      pagesBefore: pages,
+      pagesAfter: pages,
+      bytesBefore: memory.buffer.byteLength,
+      bytesAfter: memory.buffer.byteLength,
+      ...extra,
+    });
+  }
+}
+
+export function snapshotMemoryTrace(trace: MemoryPageTrace, memory?: WebAssembly.Memory): MemoryPageTrace {
+  if (memory) {
+    const pages = Math.ceil(memory.buffer.byteLength / WASM_PAGE_SIZE);
+    trace.currentPages = pages;
+    trace.currentBytes = memory.buffer.byteLength;
+    trace.peakPages = Math.max(trace.peakPages, pages);
+    trace.peakBytes = trace.peakPages * WASM_PAGE_SIZE;
+    trace.headroomBytes = Math.max(0, trace.limitBytes - trace.currentBytes);
+  }
+  return { ...trace, events: trace.events.slice() };
+}
+
 // Common bucket sizes (powers-of-two friendly for WASM linear memory)
 const BUCKET_SIZES = [
   4 * 1024,        // 4KB  - small scalars / nullifiers
@@ -54,8 +192,10 @@ export class WasmMemoryPool {
   private peakAllocated = 0;
   private recycledCount = 0;
   private allocationCount = 0;
+  readonly maxBytes: number;
 
-  constructor(private readonly maxBytes: number = MAX_MEMORY_BYTES) {
+  constructor(maxBytes: number = MAX_MEMORY_BYTES) {
+    this.maxBytes = maxBytes;
     for (const b of BUCKET_SIZES) this.pools.set(b, []);
     // Allow dynamic buckets for >16MB
   }
@@ -112,7 +252,10 @@ export class WasmMemoryPool {
   /** Release a buffer back to the pool for recycling. */
   release(buf: ArrayBuffer | ArrayBufferView | null | undefined): void {
     if (!buf) return;
-    const ab: ArrayBuffer = ArrayBuffer.isView(buf) ? (buf as ArrayBufferView).buffer : (buf as ArrayBuffer);
+    const candidate = ArrayBuffer.isView(buf) ? (buf as ArrayBufferView).buffer : buf;
+    // SharedArrayBuffer-backed views are not owned by this pool.
+    if (!(candidate instanceof ArrayBuffer)) return;
+    const ab = candidate;
     if (!this.active.has(ab)) {
       // Already released or foreign buffer — ignore to avoid double-free
       return;
@@ -123,7 +266,9 @@ export class WasmMemoryPool {
     this.totalAllocated -= bucket;
 
     // Optionally zero to avoid leaking witness material
-    try { new Uint8Array(ab).fill(0); } catch {}
+    try { new Uint8Array(ab).fill(0); } catch {
+      // Detached buffers cannot be zeroed; they are still safe to discard.
+    }
 
     if (!this.pools.has(bucket)) this.pools.set(bucket, []);
     this.pools.get(bucket)!.push(ab);
@@ -242,12 +387,16 @@ export class TelemetryBufferPool {
   private allocationCount = 0;
   private recycledCount = 0;
   private readonly shared: boolean;
+  readonly frameBytes: number;
+  private readonly maxBuffers: number;
 
   constructor(
-    readonly frameBytes = 4 * 1024,
-    private readonly maxBuffers = 64,
+    frameBytes = 4 * 1024,
+    maxBuffers = 64,
     preferShared = true,
   ) {
+    this.frameBytes = frameBytes;
+    this.maxBuffers = maxBuffers;
     this.shared =
       preferShared &&
       typeof SharedArrayBuffer !== 'undefined' &&

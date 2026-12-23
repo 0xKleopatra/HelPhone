@@ -2,6 +2,21 @@
 
 Feeds [ADR-014](../adr/ADR-014-binary-telemetry-protocol.md). Raw data: [`results/binary-serialization.json`](results/binary-serialization.json) (Node), [`results/binary-serialization-browser.json`](results/binary-serialization-browser.json) and [`results/binary-serialization-browser-cpu4x.json`](results/binary-serialization-browser-cpu4x.json) (Chrome), [`results/binary-conformance.json`](results/binary-conformance.json) (wire compatibility).
 
+> **Superseded for protocol-conformance claims by the schema-v1 addendum below.** The original throughput measurements remain the 614 baseline; they did not include mandatory schema-version checks, the production WASM wrapper's fallback taxonomy, or the frozen browser/WASM/Rust corpus. See [`results/binary-conformance-v2.json`](results/binary-conformance-v2.json) for the updated conformance and memory evidence.
+
+## Schema-v1 browser/Node conformance addendum (2026-12-23)
+
+| Surface | Original 614 baseline | Schema-v1 gate result |
+|---|---|---|
+| Version field | No mandatory schema-version requirement across the codecs | Version 1 is mandatory in FlatBuffers, Cap'n Proto, Protobuf, and the 40-byte frame header; mismatch is a typed failure |
+| Frozen payload coverage | Four hand-picked benchmark cases; no shared browser/Rust corpus | 66 frozen vectors, including 31 malformed, fuzz, or version-mismatch cases |
+| Runtime comparison | External official encoders/decoders only when tools were installed | Node JS + Node WASM, browser JS + browser WASM, and native Rust tests consume the frozen vectors; all report zero mismatches |
+| Surge capacity | Existing Rust reader capped at 1,600 frames / 64 KiB | 8,192 frames / 327,680 bytes decode in JS and WASM without trap |
+| Memory contract | No browser/Node page trace | 1,966,080-byte WASM peak; 534,904,832 bytes headroom below the 512 MiB ceiling |
+| Stale artifact behavior | URL-only loader cache and long-lived cache-first WASM route | Loader and SW keys include the content hash/schema version; fetched WASM is integrity checked before cache use |
+
+The refreshed gate is `node scripts/spikes/binary_conformance.js` (also included by `npm run security:wasm-verify`). It installs/runs a headless Chromium leg with COOP/COEP headers and invokes `cargo test` against the same checked-in TSV corpus. The Moto G4 p95 ≤10% regression requirement is **not established by this correctness run**: the existing 614 browser baseline was not remeasured under an identical device profile, and should not be inferred from the 8,192-frame smoke timings.
+
 ## Question
 
 Live-map updates (responder pins with trajectories, SOS requests) arrive as JSON. Parsing it creates garbage that the GC must collect while the user pans and zooms. At the target of **10,000 objects per second**, how much main-thread time and GC activity does each format cost: JSON, Protocol Buffers, FlatBuffers and Cap'n Proto? And can the zero-copy formats be read straight from the ArrayBuffer, in JS or WASM, without building objects?
@@ -12,7 +27,7 @@ Live-map updates (responder pins with trajectories, SOS requests) arrive as JSON
 |---|---|
 | `src/schemas/telemetry.fbs`, `.capnp`, `.proto` | One logical schema in three IDLs: `TelemetryFrame { seq, sent_at_ms, objects: [MapObject] }`. A `MapObject` has 11 scalars (id, kind, status, priority, lat/lng as degrees × 1e6 like the Soroban contract, heading, speed, ETA, request id, timestamp), 2 strings (emergency type, responder G-address) and a trail of up to 8 recent positions as int32 deltas. No 64-bit integers, because JS readers turn those into allocating `BigInt`s. |
 | `src/utils/binaryParser.js` | Encoders and dependency-free readers for all four formats. Three access levels: `readPositions()` (render path into preallocated typed arrays), flyweight accessors (`frame.object(i, reuse)`) and `decodeFrame()` (plain objects). The Cap'n Proto reader follows far and double-far pointers across segments. |
-| `src/wasm/telemetry_reader/` → `src/wasm/telemetry_reader.wasm` | 2.9 KB `no_std` Rust reader for the FlatBuffers and Cap'n Proto render path. Every read is bounds-checked. The SHA-256 sidecar is pinned by a test. JS wrapper: `src/utils/binaryParserWasm.js`. |
+| `src/wasm/telemetry_reader/` → `src/wasm/telemetry_reader.wasm` | `no_std` Rust reader for the FlatBuffers, Cap'n Proto, and frame render paths. Every read is bounds-checked; the SHA-256 sidecar and schema-version handshake are checked by the loader. JS wrapper: `src/utils/binaryParserWasm.js`. |
 | `scripts/spikes/binary_conformance.js` | Wire compatibility against the official toolchains in both directions (below). |
 | `scripts/spikes/binary_serialization_benchmark.js` | Node benchmark: one child process per scenario, `v8.GCProfiler` for every GC, plus a real-time paced phase. |
 | `src/utils/telemetryBench.js`, `scripts/spikes/binary_browser_benchmark.js` | Chrome benchmark: rAF loop that decodes and plots every object. GC pauses come from a DevTools trace (`MinorGC` / `MajorGC` on the renderer main thread). Also mounted as the `/lab/telemetry-bench` route, for repeating the run on phones. |

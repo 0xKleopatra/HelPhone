@@ -56,6 +56,9 @@ table TelemetryFrame {
   seq:uint;                        // monotonically increasing per stream
   sent_at_ms:double;
   objects:[MapObject];
+  // Mandatory wire schema version header (id 3). Every reader rejects a
+  // frame whose value is missing or differs from SCHEMA_VERSION.
+  schema_version:uint;
 }
 
 root_type TelemetryFrame;

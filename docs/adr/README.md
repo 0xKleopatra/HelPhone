@@ -60,7 +60,7 @@ unchecked CODEOWNERS review items.
 | [ADR-006](ADR-006-offline-routing.md) | Checked (3 results) |
 | [ADR-007](ADR-007-offline-storage.md) | Checked (4 results) |
 | [ADR-008](ADR-008-webgpu-spatial-clustering.md) | No raw result cited |
-| [ADR-014](ADR-014-binary-telemetry-protocol.md) | Checked (4 results) |
+| [ADR-014](ADR-014-binary-telemetry-protocol.md) | Checked (5 results) |
 | [ADR-015](ADR-015-tokenomics-fee-envelope.md) | No raw result cited |
 | [ADR-016](ADR-016-attestation-cryptography.md) | No raw result cited |
 | [ADR-017](ADR-017-multi-tenant-database.md) | No raw result cited |
@@ -74,6 +74,7 @@ unchecked CODEOWNERS review items.
 | [ADR-024](ADR-024-matrix-call-caching-quota.md) | No raw result cited |
 | [ADR-025](ADR-025-liability-signoff-workflow.md) | No raw result cited |
 | [ADR-026](ADR-026-uv-tier-policy.md) | No raw result cited |
+| [ADR-027](ADR-027-twin-module-canonicalization.md) | No raw result cited |
 <!-- ADR-EVIDENCE-END -->
 
 ---

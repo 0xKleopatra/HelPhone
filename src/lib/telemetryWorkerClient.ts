@@ -30,6 +30,21 @@ export interface ParsedFrame {
   lng?: number;
   accuracy?: number;
   error?: string;
+  errorClass?: string;
+}
+
+export interface DecoderIdentity {
+  decoder: string;
+  schemaVersion: number | null;
+  wasmHash: string | null;
+}
+
+export interface BatchFailureInfo {
+  errorClass: string;
+  decoder?: string;
+  schemaVersion?: number | null;
+  wasmHash?: string | null;
+  details?: Record<string, unknown> | null;
 }
 
 export interface TelemetryIngestOptions {
@@ -47,6 +62,14 @@ export interface IngestStats {
   parseErrors: number;
   pending: number;
   workerMode: 'worker' | 'main-thread';
+  identity: DecoderIdentity;
+  decoder: string;
+  schemaVersion: number | null;
+  wasmHash: string | null;
+  fallbackCount: number;
+  schemaVersionErrors: number;
+  failuresByDecoder: { wasm: number; js: number };
+  lastFailure: BatchFailureInfo | null;
   pipeline: ReturnType<TelemetryPipeline['snapshot']>;
 }
 
@@ -62,6 +85,11 @@ export class TelemetryIngestClient {
   private framesParsed = 0;
   private framesShed = 0;
   private parseErrors = 0;
+  private identity: DecoderIdentity = { decoder: 'js', schemaVersion: null, wasmHash: null };
+  private fallbackCount = 0;
+  private schemaVersionErrors = 0;
+  private failuresByDecoder: { wasm: number; js: number } = { wasm: 0, js: 0 };
+  private lastFailure: BatchFailureInfo | null = null;
   private readonly pending = new Map<number, { count: number; priority: TelemetryPriority }>();
   private unsubscribePressure: (() => void) | null = null;
   private stopped = false;
@@ -110,7 +138,7 @@ export class TelemetryIngestClient {
 
     // Critical ring pressure: shed non-critical batches on the main thread
     // before they ever reach the worker. This is the <200ms response path.
-    if (this.pipeline.ring.pressureLevel === 'critical' && priority !== 'critical') {
+    if (this.pipeline.ring.currentPressure === 'critical' && priority !== 'critical') {
       this.pipeline.recordDropped('backpressure', count);
       this.framesShed += count;
       return -1;
@@ -144,12 +172,33 @@ export class TelemetryIngestClient {
       count?: number;
       reason?: string;
       message?: string;
+      identity?: Partial<DecoderIdentity>;
+      errorClass?: string | null;
+      decoder?: string;
+      schemaVersion?: number | null;
+      wasmHash?: string | null;
+      details?: Record<string, unknown> | null;
+      fallback?: BatchFailureInfo | null;
     };
     if (!msg || typeof msg.type !== 'string') return;
 
     if (msg.type === 'telemetry:parsed') {
       this.pending.delete(msg.id ?? -1);
-      this.admitFrames(msg.frames ?? []);
+      if (msg.identity) this.identity = this.normalizeIdentity(msg.identity);
+      const fallback = msg.fallback ?? (msg.errorClass === 'WasmTrapFallback' ? {
+        errorClass: 'WasmTrapFallback',
+        decoder: msg.decoder ?? this.identity.decoder,
+        schemaVersion: msg.schemaVersion ?? this.identity.schemaVersion,
+        wasmHash: msg.wasmHash ?? this.identity.wasmHash,
+        details: msg.details ?? null,
+      } : null);
+      if (fallback) {
+        this.recordFailure(fallback, false);
+      }
+      this.admitFrames(msg.frames ?? [], {
+        ...this.identity,
+        ...(fallback ? { errorClass: fallback.errorClass, fallback } : {}),
+      });
       if (msg.shed && msg.shed > 0) {
         this.pipeline.recordDropped('backpressure', msg.shed);
         this.framesShed += msg.shed;
@@ -168,6 +217,14 @@ export class TelemetryIngestClient {
     if (msg.type === 'telemetry:error') {
       const entry = this.pending.get(msg.id ?? -1);
       this.pending.delete(msg.id ?? -1);
+      const failure: BatchFailureInfo = {
+        errorClass: msg.errorClass ?? 'BinaryParseError',
+        decoder: msg.decoder ?? this.identity.decoder,
+        schemaVersion: msg.schemaVersion ?? null,
+        wasmHash: msg.wasmHash ?? this.identity.wasmHash,
+        details: msg.details ?? null,
+      };
+      this.recordFailure(failure, true);
       if (entry) {
         this.pipeline.recordDropped('parse_error', entry.count);
         this.parseErrors += entry.count;
@@ -187,6 +244,14 @@ export class TelemetryIngestClient {
       parseErrors: this.parseErrors,
       pending: this.pending.size,
       workerMode: this.workerMode,
+      identity: { ...this.identity },
+      decoder: this.identity.decoder,
+      schemaVersion: this.identity.schemaVersion,
+      wasmHash: this.identity.wasmHash,
+      fallbackCount: this.fallbackCount,
+      schemaVersionErrors: this.schemaVersionErrors,
+      failuresByDecoder: { ...this.failuresByDecoder },
+      lastFailure: this.lastFailure ? { ...this.lastFailure } : null,
       pipeline: this.pipeline.snapshot(),
     };
   }
@@ -205,6 +270,46 @@ export class TelemetryIngestClient {
     this.workerMode = 'main-thread';
   }
 
+  private normalizeIdentity(identity: Partial<DecoderIdentity>): DecoderIdentity {
+    return {
+      decoder: identity.decoder ?? this.identity.decoder ?? 'js',
+      schemaVersion: identity.schemaVersion ?? this.identity.schemaVersion ?? null,
+      wasmHash: identity.wasmHash ?? this.identity.wasmHash ?? null,
+    };
+  }
+
+  private recordFailure(failure: BatchFailureInfo, countDrop: boolean): void {
+    this.lastFailure = { ...failure };
+    const decoder = failure.decoder ?? this.identity.decoder;
+    const schemaVersion = failure.schemaVersion ?? this.identity.schemaVersion;
+    const wasmHash = failure.wasmHash ?? this.identity.wasmHash;
+    if (failure.errorClass === 'WasmTrapFallback') {
+      this.fallbackCount++;
+      this.failuresByDecoder.js = (this.failuresByDecoder.js || 0) + 1;
+    } else {
+      const decoder = failure.decoder === 'wasm' ? 'wasm' : 'js';
+      this.failuresByDecoder[decoder] = (this.failuresByDecoder[decoder] || 0) + 1;
+      if (failure.errorClass === 'SchemaVersionError') this.schemaVersionErrors++;
+    }
+    const attributes: Record<string, unknown> = {
+      'helphone.decoder': decoder,
+      'helphone.errorClass': failure.errorClass,
+      ...(schemaVersion !== null ? { 'helphone.schemaVersion': schemaVersion } : {}),
+      ...(wasmHash ? { 'helphone.wasmHash': wasmHash } : {}),
+      ...(failure.errorClass === 'WasmTrapFallback' ? { 'helphone.fallbackFrom': 'wasm' } : {}),
+      ...(failure.details?.expected !== undefined ? { 'helphone.expected': failure.details.expected } : {}),
+      ...(failure.details?.got !== undefined ? { 'helphone.got': failure.details.got } : {}),
+    };
+    this.pipeline.record({
+      name: 'telemetry.decoder.failure',
+      priority: 'critical',
+      kind: failure.errorClass,
+      ts: this.now(),
+      attributes: redactTelemetryAttributes(attributes),
+    });
+    void countDrop;
+  }
+
   private parseLocally(buffer: ArrayBuffer, count: number, priority: TelemetryPriority): void {
     if (!this.parser) {
       this.pipeline.recordDropped('parse_error', count);
@@ -212,34 +317,64 @@ export class TelemetryIngestClient {
       return;
     }
     try {
-      const frames = this.parser.parseBatch(buffer, count, { stopOnError: false });
-      this.admitFrames(frames);
-    } catch {
+      const frames = this.parser.parseBatch(buffer, count, { stopOnError: false }) as ParsedFrame[] & {
+        errorClass?: string;
+        fallbackError?: BatchFailureInfo;
+      };
+      const fallback = frames.fallbackError ?? (frames.errorClass === 'WasmTrapFallback' ? {
+        errorClass: 'WasmTrapFallback',
+        decoder: 'js',
+      } : null);
+      if (fallback) this.recordFailure(fallback, false);
+      this.admitFrames(frames, fallback ? { ...this.identity, errorClass: fallback.errorClass, fallback } : this.identity);
+    } catch (error) {
+      const err = error as Error & { errorClass?: string; decoder?: string; schemaVersion?: number | null; wasmHash?: string | null; details?: Record<string, unknown> };
+      const failure: BatchFailureInfo = {
+        errorClass: err?.errorClass || err?.name || 'BinaryParseError',
+        decoder: err?.decoder ?? this.identity.decoder,
+        schemaVersion: err?.schemaVersion ?? null,
+        wasmHash: err?.wasmHash ?? this.identity.wasmHash,
+        details: err?.details ?? null,
+      };
+      this.recordFailure(failure, true);
       this.pipeline.recordDropped('parse_error', count);
       this.parseErrors += count;
     }
     void priority;
   }
 
-  private admitFrames(frames: ParsedFrame[]): void {
+  private admitFrames(frames: ParsedFrame[], meta: Partial<DecoderIdentity> & { errorClass?: string; fallback?: BatchFailureInfo } = {}): void {
     let admitted = 0;
     let errors = 0;
+    const identity = this.normalizeIdentity(meta);
     for (const frame of frames) {
       if (frame?.error) {
         errors++;
         continue;
+      }
+      const baseAttributes: Record<string, unknown> = {
+        seq: frame.seq,
+        lat: frame.lat,
+        lng: frame.lng,
+        accuracy: frame.accuracy,
+      };
+      if (meta.errorClass === 'WasmTrapFallback' || frame.errorClass === 'WasmTrapFallback') {
+        baseAttributes['helphone.errorClass'] = 'WasmTrapFallback';
+        baseAttributes['helphone.fallbackFrom'] = 'wasm';
+      }
+      // Telemetry decoder identity/version is reported per batch to the
+      // server so dashboards can split WASM vs JS failure rates.
+      if (meta.decoder || meta.errorClass || meta.fallback) {
+        baseAttributes['helphone.decoder'] = identity.decoder;
+        if (identity.schemaVersion !== null) baseAttributes['helphone.schemaVersion'] = identity.schemaVersion;
+        if (identity.wasmHash) baseAttributes['helphone.wasmHash'] = identity.wasmHash;
       }
       const span: TelemetrySpanInput = {
         name: 'telemetry.frame',
         priority: frame.priority ?? 'normal',
         kind: frame.kindName ?? 'unknown',
         ts: Number.isFinite(frame.ts) ? (frame.ts as number) : this.now(),
-        attributes: redactTelemetryAttributes({
-          seq: frame.seq,
-          lat: frame.lat,
-          lng: frame.lng,
-          accuracy: frame.accuracy,
-        }),
+        attributes: redactTelemetryAttributes(baseAttributes),
       };
       if (this.pipeline.record(span)) admitted++;
     }

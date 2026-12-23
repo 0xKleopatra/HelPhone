@@ -1,359 +1,223 @@
 #!/usr/bin/env node
-/**
- * Spike (ADR-014): wire-format conformance of src/utils/binaryParser.js
- * against the official toolchains, in both directions.
- *
- *   ours -> official   our encoder's bytes are decoded by flatc / capnp /
- *                      protoc (and the official JS runtimes, if --libs)
- *   official -> ours   bytes produced by the official encoders are read by
- *                      our decoders, readPositions and the WASM reader
- *
- * For protobuf we also require byte-for-byte equality with `protoc --encode`,
- * since both sides produce the canonical encoding.
- *
- * Usage:
- *   FLATC=... CAPNP=... PROTOC=... node --experimental-transform-types \
- *     scripts/spikes/binary_conformance.js [--libs <node_modules>] \
- *     [--out docs/spikes/results/binary-conformance.json]
- * A missing tool is reported as "skipped", not as a failure.
- */
-
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-
+/** Frozen multi-runtime telemetry conformance gate (ADR-014 / issue #684). */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
 import {
-  FlatTelemetryFrame,
-  createPositionBuffer,
-  decodeFrame,
-  encodeFrame,
-  generateMapObjects,
-  readPositions,
-} from "../../src/utils/binaryParser.js";
-import { createWasmPositionReader } from "../../src/utils/binaryParserWasm.js";
-import { loadFlatcGenerated, loadProtobufjs, makeTempDir, run, SCHEMA_DIR, toolVersion } from "./binary_official_codecs.js";
+  createPositionBuffer, decodeFrame, encodeFrame, parseBatch, parseFrame, readPositions,
+} from '../../src/utils/binaryParser.js';
+import { createWasmPositionReader, TelemetryWasmParser } from '../../src/utils/binaryParserWasm.js';
+import { encodeSurgeBatch, SCHEMA_DIR, toolVersion } from './binary_official_codecs.js';
+import { CORPUS_PATH, parseCorpus } from './binary_conformance_corpus.js';
+import {
+  canonicalFrame, canonicalFullFrame, canonicalPositions, classifyFrameError,
+  classifyStructuredError, hexToBytes, unalignedView,
+} from './binary_conformance_format.js';
 
-function arg(name, fallback) {
-  const i = process.argv.indexOf(`--${name}`);
-  return i === -1 ? fallback : process.argv[i + 1];
-}
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const WASM_PATH = join(ROOT, 'src/wasm/telemetry_reader.wasm');
+const SCHEMA_VERSION = 1;
+const args = process.argv.slice(2);
+const arg = (name, fallback) => {
+  const i = args.indexOf(`--${name}`);
+  return i < 0 ? fallback : args[i + 1];
+};
 
-const KIND = ["Request", "Responder"];
-const STATUS = ["Pending", "Enroute", "Resolved", "Cancelled"];
-const PRIORITY = ["Low", "Medium", "High", "Critical"];
-const FIELDS = [
-  "id", "kind", "status", "priority", "latE6", "lngE6", "headingCdeg", "speedCms", "etaSeconds", "requestId", "tsMs",
-  "emergencyType", "responder", "trail",
-];
-
-// latE6 -> lat_e6, headingCdeg -> heading_cdeg, sentAtMs -> sent_at_ms
-const toSnake = (k) => k.replace(/[A-Z0-9]+/g, (m) => `_${m.toLowerCase()}`);
-
-// ---------------------------------------------------------------------------
-// Test frames
-
-function cases() {
-  const edge = {
-    id: 0xffffffff, kind: 1, status: 3, priority: 3,
-    latE6: -89_999_999, lngE6: -179_999_999, // southern/western hemispheres
-    headingCdeg: 35999, speedCms: 65535, etaSeconds: 0xffffffff, requestId: 0x7fffffff,
-    tsMs: 2 ** 53 - 1,
-    emergencyType: "Ọ̀ṣun flood 🌊 \"quoted\" \\ back",
-    responder: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
-    trail: Int32Array.from([-2147483648, 2147483647, 0, -1, 1, 0]),
-  };
-  const zero = {
-    id: 0, kind: 0, status: 0, priority: 0, latE6: 0, lngE6: 0, headingCdeg: 0, speedCms: 0, etaSeconds: 0,
-    requestId: 0, tsMs: 0, emergencyType: "", responder: "", trail: new Int32Array(0),
-  };
-  return [
-    { name: "empty frame", frame: { seq: 0, sentAtMs: 0, objects: [] } },
-    { name: "edge values", frame: { seq: 0xffffffff, sentAtMs: 1_790_000_000_000.25, objects: [edge, zero, { ...edge, latE6: 89_999_999, lngE6: 180_000_000 }] } },
-    { name: "12 generated", frame: { seq: 7, sentAtMs: 1_790_000_000_123, objects: generateMapObjects(12, { seed: 3 }) } },
-    // Large enough that capnp's official encoder spills into several segments.
-    { name: "500 generated", frame: { seq: 8, sentAtMs: 1_790_000_000_456, objects: generateMapObjects(500, { seed: 4, center: [-33.8688, 151.2093] }) } },
-  ];
-}
-
-function normalize(frame) {
-  return {
-    seq: frame.seq >>> 0,
-    sentAtMs: frame.sentAtMs,
-    objects: frame.objects.map((o) => {
-      const r = {};
-      for (const k of FIELDS) r[k] = k === "trail" ? Array.from(o.trail || []) : o[k] ?? (typeof o[k] === "string" ? "" : 0);
-      r.emergencyType ||= "";
-      r.responder ||= "";
-      return r;
-    }),
-  };
-}
-
-function diff(expected, actual) {
-  const a = JSON.stringify(normalize(expected));
-  const b = JSON.stringify(normalize(actual));
-  if (a === b) return null;
-  let i = 0;
-  while (i < a.length && a[i] === b[i]) i++;
-  return `first difference at char ${i}: expected …${a.slice(Math.max(0, i - 60), i + 60)}… got …${b.slice(Math.max(0, i - 60), i + 60)}…`;
-}
-
-let wasmReader = null;
-
-function positionsMatch(format, bytes, frame, via = "js") {
-  let out = createPositionBuffer(1);
-  if (via === "wasm") {
-    wasmReader.readPositions(format, bytes);
-    out = wasmReader.positions;
-  } else readPositions(format, bytes, out);
-  if (out.count !== frame.objects.length) return `readPositions count ${out.count} != ${frame.objects.length}`;
-  for (let i = 0; i < out.count; i++) {
-    const o = frame.objects[i];
-    for (const k of ["id", "kind", "status", "latE6", "lngE6", "headingCdeg"]) {
-      if (out[k][i] !== o[k]) return `readPositions ${k}[${i}] = ${out[k][i]}, expected ${o[k]}`;
-    }
-  }
-  return null;
-}
-
-// ---------------------------------------------------------------------------
-// FlatBuffers
-
-function fbToJson(frame) {
-  return {
-    seq: frame.seq,
-    sent_at_ms: frame.sentAtMs,
-    objects: frame.objects.map((o) => {
-      const j = {};
-      for (const k of FIELDS) {
-        const v = o[k];
-        if (k === "kind") j.kind = KIND[v];
-        else if (k === "status") j.status = STATUS[v];
-        else if (k === "priority") j.priority = PRIORITY[v];
-        else if (k === "trail") { if (v.length) j.trail = Array.from(v); }
-        else if (typeof v === "string") { if (v) j[toSnake(k)] = v; }
-        else j[toSnake(k)] = v;
-      }
-      return j;
-    }),
-  };
-}
-
-function fbFromJson(j) {
-  return {
-    seq: j.seq ?? 0,
-    sentAtMs: j.sent_at_ms ?? 0,
-    objects: (j.objects ?? []).map((o) => {
-      const r = {};
-      for (const k of FIELDS) {
-        const v = o[k === "trail" ? "trail" : toSnake(k)];
-        if (k === "kind") r.kind = KIND.indexOf(o.kind ?? "Request");
-        else if (k === "status") r.status = STATUS.indexOf(o.status ?? "Pending");
-        else if (k === "priority") r.priority = PRIORITY.indexOf(o.priority ?? "Low");
-        else if (k === "trail") r.trail = v ?? [];
-        else r[k] = v ?? (k === "emergencyType" || k === "responder" ? "" : 0);
-      }
-      return r;
-    }),
-  };
-}
-
-function checkFlatBuffers(tmp, c) {
-  const res = {};
-  const ours = encodeFrame("flatbuffers", c.frame);
-  const bin = join(tmp, "ours.hptl");
-  writeFileSync(bin, ours);
-  // ours -> flatc. Note flatc 2.0.8 does not run the verifier here (a
-  // corrupted buffer still exits 0), so this checks field values only.
-  run("flatc", ["--json", "--strict-json", "--defaults-json", "--raw-binary", "-o", tmp, join(SCHEMA_DIR, "telemetry.fbs"), "--", bin]);
-  const decoded = fbFromJson(JSON.parse(readFileSync(join(tmp, "ours.json"), "utf8")));
-  res["ours -> flatc --json"] = diff(c.frame, decoded) ?? "ok";
-  // flatc --binary -> ours
-  const jsonIn = join(tmp, "official.json");
-  writeFileSync(jsonIn, JSON.stringify(fbToJson(c.frame)));
-  run("flatc", ["--binary", "-o", tmp, join(SCHEMA_DIR, "telemetry.fbs"), jsonIn]);
-  const official = readFileSync(join(tmp, "official.hptl"));
-  res["flatc --binary -> ours"] =
-    (FlatTelemetryFrame.hasIdentifier(official) ? null : "missing HPTL identifier") ??
-    diff(c.frame, decodeFrame("flatbuffers", official)) ??
-    positionsMatch("flatbuffers", official, c.frame) ??
-    "ok";
-  res["flatc --binary -> ours (wasm)"] = positionsMatch("flatbuffers", official, c.frame, "wasm") ?? "ok";
-  res.bytes = { ours: ours.length, flatc: official.length };
-  return res;
-}
-
-// ---------------------------------------------------------------------------
-// Cap'n Proto (JSON via `capnp convert`)
-
-const capnpEnum = (names, v) => names[v].charAt(0).toLowerCase() + names[v].slice(1);
-
-function capnpToJson(frame) {
-  return {
-    seq: frame.seq,
-    sentAtMs: frame.sentAtMs,
-    objects: frame.objects.map((o) => {
-      const j = {};
-      for (const k of FIELDS) {
-        const v = o[k];
-        if (k === "kind") j.kind = capnpEnum(KIND, v);
-        else if (k === "status") j.status = capnpEnum(STATUS, v);
-        else if (k === "priority") j.priority = capnpEnum(PRIORITY, v);
-        else if (k === "trail") { if (v.length) j.trail = Array.from(v); }
-        else if (typeof v === "string") { if (v) j[k] = v; }
-        else j[k] = v;
-      }
-      return j;
-    }),
-  };
-}
-
-function capnpFromJson(j) {
-  const idx = (names, v) => (v === undefined ? 0 : names.findIndex((n) => n.toLowerCase() === String(v).toLowerCase()));
-  return {
-    seq: j.seq ?? 0,
-    sentAtMs: j.sentAtMs ?? 0,
-    objects: (j.objects ?? []).map((o) => ({
-      ...Object.fromEntries(FIELDS.map((k) => [k, o[k] ?? (k === "emergencyType" || k === "responder" ? "" : 0)])),
-      kind: idx(KIND, o.kind),
-      status: idx(STATUS, o.status),
-      priority: idx(PRIORITY, o.priority),
-      trail: o.trail ?? [],
-    })),
-  };
-}
-
-function checkCapnp(tmp, c) {
-  const res = {};
-  const ours = encodeFrame("capnp", c.frame);
-  const schema = join(SCHEMA_DIR, "telemetry.capnp");
-  const json = run("capnp", ["convert", "binary:json", schema, "TelemetryFrame"], { input: ours }).toString();
-  res["ours -> capnp convert binary:json"] = diff(c.frame, capnpFromJson(JSON.parse(json))) ?? "ok";
-  const official = run("capnp", ["convert", "json:binary", schema, "TelemetryFrame"], { input: JSON.stringify(capnpToJson(c.frame)) });
-  const segments = official.readUInt32LE(0) + 1;
-  res["capnp convert json:binary -> ours"] =
-    diff(c.frame, decodeFrame("capnp", official)) ?? positionsMatch("capnp", official, c.frame) ?? "ok";
-  res["capnp convert json:binary -> ours (wasm)"] = positionsMatch("capnp", official, c.frame, "wasm") ?? "ok";
-  res.bytes = { ours: ours.length, capnp: official.length, capnpSegments: segments };
-  return res;
-}
-
-// ---------------------------------------------------------------------------
-// Protocol Buffers (text format via `protoc --encode/--decode`)
-
-const pbString = (s) => JSON.stringify(s); // JSON escapes are valid text-format escapes for these inputs
-
-function pbToText(frame) {
-  const enums = { kind: ["OBJECT_KIND_REQUEST", "OBJECT_KIND_RESPONDER"], status: STATUS.map((s) => `STATUS_${s.toUpperCase()}`), priority: PRIORITY.map((s) => `PRIORITY_${s.toUpperCase()}`) };
-  const lines = [`seq: ${frame.seq}`, `sent_at_ms: ${frame.sentAtMs}`];
-  for (const o of frame.objects) {
-    const f = [];
-    for (const k of FIELDS) {
-      const v = o[k];
-      if (enums[k]) f.push(`${k}: ${enums[k][v]}`);
-      else if (k === "trail") { if (v.length) f.push(`trail: [${Array.from(v).join(", ")}]`); }
-      else if (typeof v === "string") f.push(`${toSnake(k)}: ${pbString(v)}`);
-      else f.push(`${toSnake(k)}: ${v}`);
-    }
-    lines.push(`objects { ${f.join(" ")} }`);
-  }
-  return lines.join("\n");
-}
-
-function checkProtobuf(tmp, c) {
-  const res = {};
-  const ours = encodeFrame("protobuf", c.frame);
-  const args = ["-I", SCHEMA_DIR, "--encode=helphone.telemetry.TelemetryFrame", "telemetry.proto"];
-  const official = run("protoc", args, { input: pbToText(c.frame) });
-  res["ours == protoc --encode (bytes)"] = Buffer.compare(Buffer.from(ours), official) === 0 ? "ok" : `differs (${ours.length} vs ${official.length} bytes)`;
-  // protoc --decode must accept our bytes and print the same text back.
-  const text = run("protoc", ["-I", SCHEMA_DIR, "--decode=helphone.telemetry.TelemetryFrame", "telemetry.proto"], { input: ours });
-  const reencoded = run("protoc", args, { input: text });
-  res["ours -> protoc --decode -> --encode"] = Buffer.compare(Buffer.from(ours), reencoded) === 0 ? "ok" : "differs";
-  res["protoc --encode -> ours"] = diff(c.frame, decodeFrame("protobuf", official)) ?? positionsMatch("protobuf", official, c.frame) ?? "ok";
-  res.bytes = { ours: ours.length, protoc: official.length };
-  return res;
-}
-
-// ---------------------------------------------------------------------------
-
-async function main() {
-  const libs = arg("libs");
-  const outPath = arg("out");
-  const versions = { node: process.version, flatc: toolVersion("flatc"), capnp: toolVersion("capnp"), protoc: toolVersion("protoc") };
-  const results = { versions, cases: {} };
-  let failures = 0;
-
-  wasmReader = await createWasmPositionReader(readFileSync(new URL("../../src/wasm/telemetry_reader.wasm", import.meta.url)), { initialCapacity: 4 });
-  let fbGen = null;
-  let pbjs = null;
-  if (libs) {
-    try {
-      fbGen = versions.flatc ? await loadFlatcGenerated(libs) : null;
-      if (fbGen) versions.flatbuffersJs = fbGen.version;
-    } catch (err) {
-      console.warn(`flatc-generated TS not loaded (${err.message.split("\n")[0]})`);
-    }
-    try {
-      pbjs = loadProtobufjs(libs);
-      versions.protobufjs = pbjs.version;
-    } catch (err) {
-      console.warn(`protobufjs not loaded (${err.message.split("\n")[0]})`);
-    }
-  }
-
-  for (const c of cases()) {
-    const tmp = makeTempDir();
-    const r = {};
-    for (const [format, tool, check] of [["flatbuffers", "flatc", checkFlatBuffers], ["capnp", "capnp", checkCapnp], ["protobuf", "protoc", checkProtobuf]]) {
-      if (!versions[tool]) {
-        r[format] = { skipped: `${tool} not found` };
-        continue;
+function checkNode(vectors, wasmPositions, wasmFrames) {
+  const report = { vectors: vectors.length, checked: 0, failures: [] };
+  const fail = (vector, decoder, expected, actual) => report.failures.push({ name: vector.name, decoder, expected, actual });
+  for (const vector of vectors) {
+    const bytes = hexToBytes(vector.hex);
+    const input = vector.unaligned ? unalignedView(bytes, vector.unaligned) : bytes;
+    if (vector.format === 'frame') {
+      let status = 'ok';
+      try {
+        const actual = canonicalFrame(parseFrame(input));
+        if (vector.status !== 'ok') fail(vector, 'node-js', vector.status, 'ok');
+        else if (actual !== vector.expectedFrame) fail(vector, 'node-js', vector.expectedFrame, actual);
+      } catch (error) {
+        status = classifyFrameError(error);
+        if (status !== vector.status) fail(vector, 'node-js', vector.status, status);
       }
       try {
-        r[format] = check(tmp, c);
-      } catch (err) {
-        r[format] = { error: err.message };
+        const actual = canonicalFrame(wasmFrames.parseFrame(input));
+        if (vector.status !== 'ok') fail(vector, 'node-wasm', vector.status, 'ok');
+        else if (actual !== vector.expectedFrame) fail(vector, 'node-wasm', vector.expectedFrame, actual);
+      } catch (error) {
+        const actual = classifyFrameError(error);
+        if (actual !== vector.status) fail(vector, 'node-wasm', vector.status, actual);
+      }
+    } else {
+      let positions = '';
+      let full = '';
+      let status = 'ok';
+      try {
+        const out = createPositionBuffer(1);
+        readPositions(vector.format, input, out);
+        positions = canonicalPositions(out);
+        full = canonicalFullFrame(decodeFrame(vector.format, input));
+        if (vector.status !== 'ok') fail(vector, 'node-js', vector.status, 'ok');
+        else {
+          if (positions !== vector.expectedPositions) fail(vector, 'node-js-positions', vector.expectedPositions, positions);
+          if (full !== vector.expectedFrame) fail(vector, 'node-js-frame', vector.expectedFrame, full);
+        }
+      } catch (error) {
+        status = classifyStructuredError(error);
+        if (status !== vector.status) fail(vector, 'node-js', vector.status, status);
+      }
+      if (vector.format === 'flatbuffers' || vector.format === 'capnp') {
+        try {
+          wasmPositions.readPositions(vector.format, input);
+          const actual = canonicalPositions(wasmPositions.positions);
+          if (vector.status !== 'ok') fail(vector, 'node-wasm', vector.status, 'ok');
+          else if (actual !== vector.expectedPositions) fail(vector, 'node-wasm', vector.expectedPositions, actual);
+        } catch (error) {
+          const actual = error?.expected !== undefined ? `bad_version:${error.got}` : 'malformed';
+          if (actual !== vector.status) fail(vector, 'node-wasm', vector.status, actual);
+        }
       }
     }
-    if (fbGen) {
-      const { ByteBuffer } = fbGen.flatbuffers;
-      const f = fbGen.TelemetryFrame.getRootAsTelemetryFrame(new ByteBuffer(encodeFrame("flatbuffers", c.frame)));
-      const objects = [];
-      for (let i = 0; i < f.objectsLength(); i++) {
-        const m = f.objects(i);
-        objects.push({
-          id: m.id(), kind: m.kind(), status: m.status(), priority: m.priority(), latE6: m.latE6(), lngE6: m.lngE6(),
-          headingCdeg: m.headingCdeg(), speedCms: m.speedCms(), etaSeconds: m.etaSeconds(), requestId: m.requestId(),
-          tsMs: m.tsMs(), emergencyType: m.emergencyType() ?? "", responder: m.responder() ?? "", trail: m.trailArray() ?? [],
-        });
+    report.checked++;
+  }
+  return report;
+}
+
+async function runBrowser(vectors, wasmBytes, sha, surgeBytes, expectedFirst, expectedLast) {
+  const temp = mkdtempSync(join(tmpdir(), 'helphone-binary-conformance-'));
+  const bundlePath = join(temp, 'browser.js');
+  const entry = join(ROOT, 'scripts/spikes/binary_conformance_browser.js');
+  await build({ entryPoints: [entry], bundle: true, platform: 'browser', format: 'esm', external: ['node:crypto'], outfile: bundlePath });
+  const assets = {
+    '/': ['<!doctype html><meta charset="utf-8">', 'text/html'],
+    '/bundle.js': [readFileSync(bundlePath), 'text/javascript'],
+    '/corpus.json': [JSON.stringify(vectors), 'application/json'],
+    '/surge.bin': [Buffer.from(surgeBytes), 'application/octet-stream'],
+    '/telemetry_reader.wasm': [Buffer.from(wasmBytes), 'application/wasm'],
+    '/telemetry_reader.wasm.sha256': [`${sha}  telemetry_reader.wasm\n`, 'text/plain'],
+  };
+  const server = createServer((req, res) => {
+    const asset = assets[new URL(req.url || '/', 'http://localhost').pathname];
+    if (!asset) return res.writeHead(404).end('not found');
+    res.writeHead(200, {
+      'content-type': asset[1],
+      'cache-control': 'no-store',
+      'cross-origin-opener-policy': 'same-origin',
+      'cross-origin-embedder-policy': 'credentialless',
+    });
+    res.end(asset[0]);
+  });
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  let browser;
+  try {
+    const paths = [process.env.CHROMIUM_PATH, chromium.executablePath(), '/opt/google/chrome/chrome'].filter(Boolean);
+    const executablePath = paths.find((path) => existsSync(path));
+    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}), args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    const page = await browser.newPage();
+    await page.goto(origin);
+    return await page.evaluate(async ({ base, first, last }) => {
+      const { runBrowserConformance } = await import(`${base}/bundle.js`);
+      return runBrowserConformance({
+        corpusUrl: `${base}/corpus.json`, wasmUrl: `${base}/telemetry_reader.wasm`,
+        shaUrl: `${base}/telemetry_reader.wasm.sha256`, surgeUrl: `${base}/surge.bin`,
+        surgeMeta: { count: 8192, first, last },
+      });
+    }, { base: origin, first: expectedFirst, last: expectedLast });
+  } finally {
+    await browser?.close();
+    await new Promise((resolveClose) => server.close(resolveClose));
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  const vectors = parseCorpus(readFileSync(CORPUS_PATH, 'utf8'));
+  const fuzz = vectors.filter((v) => v.group === 'fuzz').length;
+  if (vectors.length < 50 || fuzz < 15) throw new Error(`corpus threshold failed: ${vectors.length} total, ${fuzz} fuzz`);
+  const wasmBytes = readFileSync(WASM_PATH);
+  const sidecar = readFileSync(`${WASM_PATH}.sha256`, 'utf8').trim().split(/\s+/)[0];
+  const wasmPositions = await createWasmPositionReader(wasmBytes, { initialCapacity: 32 });
+  const wasmFrames = new TelemetryWasmParser({ wasmBytes, expectedSha256: sidecar });
+  await wasmFrames.init();
+  const report = {
+    generatedAt: new Date().toISOString(),
+    versions: { node: process.version, schemaVersion: SCHEMA_VERSION, wasmSha256: sidecar },
+    corpus: { total: vectors.length, fuzz, nonFuzz: vectors.length - fuzz },
+    node: checkNode(vectors, wasmPositions, wasmFrames),
+    rustNative: null,
+    browser: null,
+    surge: null,
+    reference: { protoc: toolVersion('protoc'), protobufVectorsChecked: 0, failures: [] },
+  };
+
+  if (report.reference.protoc) {
+    for (const vector of vectors.filter((item) => item.format === 'protobuf' && item.group !== 'fuzz')) {
+      const bytes = Buffer.from(vector.hex, 'hex');
+      try {
+        const text = execFileSync('protoc', [
+          '-I', SCHEMA_DIR, '--decode=helphone.telemetry.TelemetryFrame', 'telemetry.proto',
+        ], { cwd: ROOT, input: bytes, timeout: 10000 });
+        const roundTrip = execFileSync('protoc', [
+          '-I', SCHEMA_DIR, '--encode=helphone.telemetry.TelemetryFrame', 'telemetry.proto',
+        ], { cwd: ROOT, input: text, timeout: 10000 });
+        if (!roundTrip.equals(bytes)) throw new Error('protoc decode/encode bytes differ');
+        report.reference.protobufVectorsChecked++;
+      } catch (error) {
+        report.reference.failures.push({ vector: vector.name, error: String(error.message || error) });
       }
-      r.flatbuffers["ours -> flatbuffers JS runtime"] = diff(c.frame, { seq: f.seq(), sentAtMs: f.sentAtMs(), objects }) ?? "ok";
     }
-    if (pbjs) {
-      const m = pbjs.TelemetryFrame.decode(encodeFrame("protobuf", c.frame));
-      r.protobuf["ours -> protobufjs"] = diff(c.frame, { seq: m.seq, sentAtMs: m.sentAtMs, objects: m.objects }) ?? "ok";
-      const theirs = pbjs.TelemetryFrame.encode(pbjs.TelemetryFrame.fromObject({ ...c.frame, objects: c.frame.objects.map((o) => ({ ...o, trail: Array.from(o.trail) })) })).finish();
-      r.protobuf["protobufjs -> ours"] = diff(c.frame, decodeFrame("protobuf", theirs)) ?? "ok";
-    }
-    for (const fr of Object.values(r)) {
-      for (const [k, v] of Object.entries(fr)) {
-        if (k === "bytes" || k === "skipped") continue;
-        if (v !== "ok") failures++;
-      }
-    }
-    results.cases[c.name] = r;
+  } else {
+    report.reference.failures.push({ tool: 'protoc', reason: 'not installed' });
   }
 
-  results.ok = failures === 0;
-  console.log(JSON.stringify(results, null, 2));
-  if (outPath) {
-    mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, JSON.stringify(results, null, 2) + "\n");
+  try {
+    execFileSync('cargo', ['test', '--manifest-path', 'src/wasm/telemetry_reader/Cargo.toml', '--offline'], { cwd: ROOT, stdio: 'pipe', timeout: 120000 });
+    report.rustNative = { ok: true, corpus: vectors.length, command: 'cargo test --manifest-path src/wasm/telemetry_reader/Cargo.toml --offline' };
+  } catch (error) {
+    report.rustNative = { ok: false, error: String(error.stderr || error.message).slice(-6000) };
   }
-  if (failures) {
-    console.error(`\n${failures} conformance check(s) failed`);
-    process.exitCode = 1;
-  }
+
+  const surgeCount = 8192;
+  const surgeBytes = encodeSurgeBatch(surgeCount);
+  const expectedFirst = canonicalFrame(parseFrame(surgeBytes.subarray(0, 40)));
+  const expectedLast = canonicalFrame(parseFrame(surgeBytes.subarray(surgeBytes.length - 40)));
+  let wasmFramesResult = null;
+  let wasmError = null;
+  const wasmStart = performance.now();
+  try { wasmFramesResult = wasmFrames.parseBatch(surgeBytes, surgeCount, {}); }
+  catch (error) { wasmError = `${error.name}: ${error.message}`; }
+  const wasmMs = performance.now() - wasmStart;
+  const jsStart = performance.now();
+  const jsFrames = parseBatch(surgeBytes, surgeCount, {});
+  const jsMs = performance.now() - jsStart;
+  const memoryTrace = wasmFrames.getMemoryTrace();
+  const surgeMatch = wasmFramesResult?.length === surgeCount && jsFrames.length === surgeCount &&
+    canonicalFrame(wasmFramesResult[0]) === canonicalFrame(jsFrames[0]) &&
+    canonicalFrame(wasmFramesResult[surgeCount - 1]) === canonicalFrame(jsFrames[surgeCount - 1]);
+  report.surge = {
+    frames: surgeCount, bytes: surgeBytes.length, wasmMs: +wasmMs.toFixed(2), jsMs: +jsMs.toFixed(2),
+    wasmError, parity: surgeMatch, first: canonicalFrame(wasmFramesResult?.[0] || {}),
+    last: canonicalFrame(wasmFramesResult?.[surgeCount - 1] || {}), expectedFirst, expectedLast,
+    memoryTrace, under512MiB: memoryTrace.peakBytes <= 512 * 1024 * 1024,
+  };
+
+  try { report.browser = await runBrowser(vectors, wasmBytes, sidecar, surgeBytes, expectedFirst, expectedLast); }
+  catch (error) { report.browser = { ok: false, error: String(error.stack || error.message || error) }; }
+
+  report.ok = report.node.failures.length === 0 && report.rustNative.ok === true &&
+    report.reference.failures.length === 0 &&
+    report.surge.wasmError === null && report.surge.parity && report.surge.under512MiB && report.browser?.ok === true;
+  const output = arg('out', join(ROOT, 'docs/spikes/results/binary-conformance-v2.json'));
+  mkdirSync(dirname(output), { recursive: true });
+  writeFileSync(output, `${JSON.stringify(report, null, 2)}\n`);
+  console.log(JSON.stringify(report, null, 2));
+  console.log(`\nWrote ${output}`);
+  if (!report.ok) process.exitCode = 1;
 }
 
 await main();

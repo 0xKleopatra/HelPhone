@@ -37,6 +37,9 @@
 
 export const FORMATS = ["json", "protobuf", "flatbuffers", "capnp"];
 
+/** Mandatory wire schema version written by every encoder and checked by every reader. */
+export const SCHEMA_VERSION = 1;
+
 export const ObjectKind = Object.freeze({ Request: 0, Responder: 1 });
 export const Status = Object.freeze({ Pending: 0, Enroute: 1, Resolved: 2, Cancelled: 3 });
 export const Priority = Object.freeze({ Low: 0, Medium: 1, High: 2, Critical: 3 });
@@ -209,13 +212,19 @@ export function stepMapObjects(objects, rng, dtMs = 100) {
 // JSON (baseline)
 
 export function encodeJson(frame) {
+  const wire = {
+    ...frame,
+    schemaVersion: frame.schemaVersion ?? SCHEMA_VERSION,
+  };
   return textEncoder.encode(
-    JSON.stringify(frame, (key, value) => (value instanceof Int32Array ? Array.from(value) : value)),
+    JSON.stringify(wire, (key, value) => (value instanceof Int32Array ? Array.from(value) : value)),
   );
 }
 
 export function decodeJson(bytes) {
-  return JSON.parse(textDecoder.decode(toBytes(bytes)));
+  const frame = JSON.parse(textDecoder.decode(toBytes(bytes)));
+  assertSchemaVersion(frame?.schemaVersion ?? null, { format: 'json', decoder: 'js' });
+  return frame;
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +313,7 @@ export function encodeProtobuf(frame) {
     pbVarint(w, child.pos);
     w.raw(child.bytes.subarray(0, child.pos));
   }
+  pbUint(w, 4, frame.schemaVersion ?? SCHEMA_VERSION);
   return w.finish();
 }
 
@@ -410,7 +420,7 @@ function pbDecodeObject(r, end) {
 
 export function decodeProtobuf(input) {
   const r = new PbReader(toBytes(input));
-  const frame = { seq: 0, sentAtMs: 0, objects: [] };
+  const frame = { seq: 0, sentAtMs: 0, schemaVersion: null, objects: [] };
   const end = r.bytes.length;
   while (r.pos < end) {
     const tag = r.varint();
@@ -420,9 +430,11 @@ export function decodeProtobuf(input) {
     else if (field === 3) {
       const len = r.varint();
       frame.objects.push(pbDecodeObject(r, r.pos + len));
-    } else r.skip(tag & 7);
+    } else if (field === 4) frame.schemaVersion = r.varint();
+    else r.skip(tag & 7);
   }
   if (r.pos !== end) throw new RangeError("protobuf: truncated frame");
+  assertSchemaVersion(frame.schemaVersion, { format: 'protobuf', decoder: 'js' });
   return frame;
 }
 
@@ -435,9 +447,15 @@ export function readProtobufPositions(input, out) {
   const r = new PbReader(toBytes(input));
   const end = r.bytes.length;
   let n = 0;
+  let schemaVersion = null;
   while (r.pos < end) {
     const tag = r.varint();
-    if (tag >>> 3 !== 3) {
+    const field = tag >>> 3;
+    if (field === 4) {
+      schemaVersion = r.varint();
+      continue;
+    }
+    if (field !== 3) {
       r.skip(tag & 7);
       continue;
     }
@@ -466,6 +484,7 @@ export function readProtobufPositions(input, out) {
     n++;
   }
   if (r.pos !== end) throw new RangeError("protobuf: truncated frame");
+  assertSchemaVersion(schemaVersion, { format: 'protobuf', decoder: 'js' });
   out.count = n;
   return n;
 }
@@ -486,6 +505,8 @@ export function readProtobufPositions(input, out) {
 // encodeFlatBuffers. The inline offsets are only an encoder choice; readers
 // always go through the vtable.
 const FB_OBJ_FIELDS = 14;
+/** TelemetryFrame vtable slots: 4 + 2 * field id (seq=0, sent_at_ms=1, objects=2, schema_version=3). */
+export const FLATBUFFERS_FRAME_VTABLE_SLOTS = Object.freeze({ seq: 4, sentAtMs: 6, objects: 8, schemaVersion: 10 });
 const FB_OBJ_INLINE_SIZE = 52;
 const FB_OBJ_INLINE = [
   /* id */ 4, /* kind */ 48, /* status */ 49, /* priority */ 50, /* lat_e6 */ 16, /* lng_e6 */ 20,
@@ -522,8 +543,9 @@ export function encodeFlatBuffers(frame) {
   w.u32(0); // root uoffset, patched below
   for (let i = 0; i < 4; i++) w.u8(FLATBUFFERS_FILE_IDENTIFIER.charCodeAt(i));
 
-  // TelemetryFrame: seq @4, sent_at_ms @8, objects @16; 20 bytes inline.
-  const frameVt = fbWriteVtable(w, [4, 8, 16], 20);
+  // TelemetryFrame: seq @4, sent_at_ms @8, objects @16, schema_version @20; 24 bytes inline.
+  const frameSchemaVersion = (frame.schemaVersion ?? SCHEMA_VERSION) >>> 0;
+  const frameVt = fbWriteVtable(w, [4, 8, 16, 20], 24);
   w.align(8);
   const frameTable = w.pos;
   w.view.setUint32(0, frameTable, true);
@@ -532,6 +554,7 @@ export function encodeFlatBuffers(frame) {
   w.f64(frame.sentAtMs);
   const objectsSlot = w.pos;
   w.u32(0);
+  w.u32(frameSchemaVersion);
 
   w.align(4);
   w.view.setUint32(objectsSlot, w.pos - objectsSlot, true);
@@ -676,6 +699,9 @@ export class FlatTelemetryFrame {
     const vt = this.bb_pos - this.view.getInt32(this.bb_pos, true);
     this.vtSize = this.view.getUint16(vt, true);
     this.vt = vt;
+    const svOff = this.#offset(10);
+    this._schemaVersion = svOff ? this.view.getUint32(this.bb_pos + svOff, true) : 0;
+    assertSchemaVersion(this._schemaVersion, { format: 'flatbuffers', decoder: 'js' });
     const objOff = this.#offset(8);
     this.objectsAt = objOff ? this.bb_pos + objOff + this.view.getUint32(this.bb_pos + objOff, true) : -1;
   }
@@ -694,6 +720,7 @@ export class FlatTelemetryFrame {
 
   seq() { const o = this.#offset(4); return o ? this.view.getUint32(this.bb_pos + o, true) : 0; }
   sentAtMs() { const o = this.#offset(6); return o ? this.view.getFloat64(this.bb_pos + o, true) : 0; }
+  schemaVersion() { return this._schemaVersion; }
   objectsLength() { return this.objectsAt < 0 ? 0 : this.view.getUint32(this.objectsAt, true); }
 
   object(index, reuse) {
@@ -715,7 +742,11 @@ export function readFlatBuffersPositions(input, out) {
   const v = viewOf(bytes);
   const root = v.getUint32(0, true);
   const rootVt = root - v.getInt32(root, true);
-  const objectsSlot = 8 < v.getUint16(rootVt, true) ? v.getUint16(rootVt + 8, true) : 0;
+  const rootVtSize = v.getUint16(rootVt, true);
+  const schemaSlot = FLATBUFFERS_FRAME_VTABLE_SLOTS.schemaVersion < rootVtSize ? v.getUint16(rootVt + FLATBUFFERS_FRAME_VTABLE_SLOTS.schemaVersion, true) : 0;
+  const schemaVersion = schemaSlot ? v.getUint32(root + schemaSlot, true) : 0;
+  assertSchemaVersion(schemaVersion, { format: 'flatbuffers', decoder: 'js' });
+  const objectsSlot = 8 < rootVtSize ? v.getUint16(rootVt + 8, true) : 0;
   if (!objectsSlot) {
     out.count = 0;
     return 0;
@@ -763,7 +794,7 @@ export function decodeFlatBuffers(input) {
   const objects = new Array(n);
   const m = new FlatMapObject();
   for (let i = 0; i < n; i++) objects[i] = fbMaterialize(f.object(i, m));
-  return { seq: f.seq(), sentAtMs: f.sentAtMs(), objects };
+  return { seq: f.seq(), sentAtMs: f.sentAtMs(), schemaVersion: f.schemaVersion(), objects };
 }
 
 // ---------------------------------------------------------------------------
@@ -821,6 +852,7 @@ export function encodeCapnp(frame) {
   w.skip(24);
   cpStructPtr(w.view, seg, frameAt, 2, 1);
   w.view.setUint32(frameAt, frame.seq >>> 0, true);
+  w.view.setUint32(frameAt + 4, (frame.schemaVersion ?? SCHEMA_VERSION) >>> 0, true);
   w.view.setFloat64(frameAt + 8, frame.sentAtMs, true);
 
   // Composite list: tag word, then n inline structs.
@@ -1016,6 +1048,8 @@ export class CapnpTelemetryFrame {
     const hi = root[2];
     this.pos = root[0];
     this.dataBytes = (hi & 0xffff) * 8;
+    this._schemaVersion = this.dataBytes >= 8 ? v.getUint32(this.pos + 4, true) : 0;
+    assertSchemaVersion(this._schemaVersion, { format: 'capnp', decoder: 'js' });
     const ptrWords = hi >>> 16;
     this.count = 0;
     this.elemsAt = 0;
@@ -1038,6 +1072,7 @@ export class CapnpTelemetryFrame {
 
   seq() { return this.dataBytes >= 4 ? this.view.getUint32(this.pos, true) : 0; }
   sentAtMs() { return this.dataBytes >= 16 ? this.view.getFloat64(this.pos + 8, true) : 0; }
+  schemaVersion() { return this._schemaVersion; }
   objectsLength() { return this.count; }
 
   object(index, reuse) {
@@ -1052,6 +1087,7 @@ export function openCapnpFrame(input) {
 /** Render-path reader: fixed offsets, no vtables, allocates nothing. */
 export function readCapnpPositions(input, out) {
   const f = input instanceof CapnpTelemetryFrame ? input : new CapnpTelemetryFrame(input);
+  assertSchemaVersion(f.schemaVersion(), { format: 'capnp', decoder: 'js' });
   const n = f.count;
   if (n > out.capacity) growPositionBuffer(out, n);
   const v = f.view;
@@ -1091,7 +1127,7 @@ export function decodeCapnp(input) {
   const objects = new Array(f.count);
   const m = new CapnpMapObject();
   for (let i = 0; i < f.count; i++) objects[i] = cpMaterialize(f.object(i, m));
-  return { seq: f.seq(), sentAtMs: f.sentAtMs(), objects };
+  return { seq: f.seq(), sentAtMs: f.sentAtMs(), schemaVersion: f.schemaVersion(), objects };
 }
 
 // ---------------------------------------------------------------------------
@@ -1202,6 +1238,67 @@ export class BinaryParseError extends Error {
   }
 }
 
+/**
+ * Loud schema-version failure. Carries the exact telemetry payload expected by
+ * dashboards and provenance checks: `{ expected, got, decoder, wasmHash }`.
+ */
+export class SchemaVersionError extends BinaryParseError {
+  constructor({ expected = SCHEMA_VERSION, got = null, decoder = 'js', wasmHash = null, format, code = 'schema_version_mismatch', message } = {}) {
+    const normalizedGot = got === undefined ? null : got;
+    const text = message || `schemaVersion mismatch: expected ${expected}, got ${normalizedGot} (decoder=${decoder}, wasmHash=${wasmHash ?? 'none'}${format ? `, format=${format}` : ''})`;
+    super(code, text);
+    this.name = 'SchemaVersionError';
+    this.errorClass = 'SchemaVersionError';
+    this.expected = expected;
+    this.got = normalizedGot;
+    this.decoder = decoder;
+    this.wasmHash = wasmHash ?? null;
+    if (format) this.format = format;
+    // Both spellings are attached so structured telemetry/logging and callers
+    // can consume the error without scraping the message string.
+    this.details = { expected: this.expected, got: this.got, decoder: this.decoder, wasmHash: this.wasmHash };
+    this.telemetry = this.details;
+    this.schemaVersion = this.got;
+  }
+}
+
+/**
+ * Distinct error class emitted when a WASM reader traps and the batch falls
+ * back to the JS reader. Carries decoder/version tags so dashboards can split
+ * WASM failures from normal JS parsing and provenance can refuse attestation.
+ */
+export class WasmTrapFallback extends BinaryParseError {
+  constructor({ cause, decoder = 'js', schemaVersion = SCHEMA_VERSION, wasmHash = null, message, format } = {}) {
+    const causeText = cause?.message || cause || '';
+    const text = message || `WASM reader trapped; fell back to JS (decoder=${decoder}, schemaVersion=${schemaVersion}, wasmHash=${wasmHash ?? 'none'}${format ? `, format=${format}` : ''}${causeText ? `): ${causeText}` : ')'}`;
+    super('wasm_trap_fallback', text);
+    this.name = 'WasmTrapFallback';
+    this.errorClass = 'WasmTrapFallback';
+    this.decoder = decoder;
+    this.fallbackFrom = 'wasm';
+    this.schemaVersion = schemaVersion;
+    this.wasmHash = wasmHash ?? null;
+    if (format) this.format = format;
+    if (cause !== undefined) this.cause = cause;
+    this.details = {
+      decoder: this.decoder,
+      fallbackFrom: this.fallbackFrom,
+      schemaVersion: this.schemaVersion,
+      wasmHash: this.wasmHash,
+    };
+    this.telemetry = this.details;
+  }
+}
+
+/** Validates a decoded schemaVersion and throws a structured error if it is missing or wrong. */
+export function assertSchemaVersion(got, { expected = SCHEMA_VERSION, decoder = 'js', wasmHash = null, format, code, message } = {}) {
+  const normalized = got === undefined ? null : got;
+  if (normalized !== expected) {
+    throw new SchemaVersionError({ expected, got: normalized, decoder, wasmHash, format, code, message });
+  }
+  return true;
+}
+
 function asBytes(input) {
   if (input instanceof ArrayBuffer) return new Uint8Array(input);
   if (ArrayBuffer.isView(input)) {
@@ -1240,7 +1337,15 @@ export function parseFrame(input, offset = 0, out) {
 
   const version = view.getUint8(offset + 4);
   if (version !== FRAME_VERSION) {
-    throw new BinaryParseError('bad_version', `unsupported frame version ${version}`);
+    throw new SchemaVersionError({
+      expected: FRAME_VERSION,
+      got: version,
+      decoder: 'js',
+      wasmHash: null,
+      format: 'frame',
+      code: 'bad_version',
+      message: `unsupported frame version ${version} (expected ${FRAME_VERSION})`,
+    });
   }
 
   const kind = view.getUint8(offset + 5);
@@ -1297,7 +1402,14 @@ export function parseBatch(input, count, options = {}) {
       out.push(parseFrame(bytes, i * FRAME_BYTES, options.reuse ? {} : undefined));
     } catch (error) {
       if (options.stopOnError !== false) throw error;
-      out.push({ error: error.code || 'parse_error', index: i });
+      const entry = { error: error.code || 'parse_error', index: i, message: String(error.message || error) };
+      if (error?.details) entry.details = error.details;
+      if (error?.expected !== undefined) entry.expected = error.expected;
+      if (error?.got !== undefined) entry.got = error.got;
+      if (error?.decoder !== undefined) entry.decoder = error.decoder;
+      if (error?.wasmHash !== undefined) entry.wasmHash = error.wasmHash;
+      if (error?.errorClass !== undefined) entry.errorClass = error.errorClass;
+      out.push(entry);
     }
   }
   return out;
@@ -1318,7 +1430,7 @@ export function encodeFrame(formatOrFrame, maybeFrame) {
   const kind = frame.kind ?? FRAME_KIND.LOCATION;
   const priority = frame.priority ?? (kind === FRAME_KIND.HEARTBEAT ? 0 : kind >= FRAME_KIND.DISPATCH_ACK ? 2 : 1);
   view.setUint32(0, FRAME_MAGIC, true);
-  view.setUint8(4, frame.version ?? FRAME_VERSION);
+  view.setUint8(4, frame.version ?? frame.schemaVersion ?? FRAME_VERSION);
   view.setUint8(5, typeof kind === 'number' ? kind : 1);
   view.setUint8(6, typeof priority === 'number' ? priority : (priority === 'critical' ? 2 : priority === 'heartbeat' ? 0 : 1));
   view.setUint8(7, frame.flags ?? 0);
