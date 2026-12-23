@@ -10,7 +10,7 @@
  * skipped or repeated.
  */
 import { Router, type Request, type Response } from 'express';
-import type { ParsedEvent, CustodyMarker } from '../indexer/parser.js';
+import type { ParsedEvent, CustodyMarker } from '../indexer/parser.ts';
 import { getReplicationLagMs, getAsOfLsn } from '../db/connection.ts';
 import {
   compareSeqId,

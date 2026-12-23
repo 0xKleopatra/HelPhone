@@ -2,7 +2,16 @@ import { ZeroDowntimeDeployManager } from '../lib/zeroDowntimeDeploy.js'
 import { startIndexer, getLastIndexedLedger } from '../indexer/daemon.ts'
 import { startBackfillScheduler, type BackfillFetcher } from '../indexer/backfill.ts'
 import { RentRenewer } from '../indexer/rentRenewer.ts'
-import { observeLink } from '../middleware/metrics.js'
+import { observeLink } from '../middleware/metrics.ts'
+
+export const RPC_URL =
+  process.env.SOROBAN_RPC_URL ||
+  process.env.VITE_STELLAR_TESTNET_RPC_URL ||
+  'https://soroban-testnet.stellar.org'
+export const CONTRACT_ID =
+  process.env.INDEXER_CONTRACT_ID ||
+  process.env.VITE_HELPHONE_CONTRACT_ID ||
+  'CDP5XZ7UYCGSQBYRDYM2OEAUQJULBZPULSQXK7LGNAJTRXRG3VHZLSHY'
 
 export interface IndexerBootstrapConfig {
   rpcUrl: string
@@ -154,7 +163,9 @@ export async function startIndexerBootstrap(config: IndexerBootstrapConfig): Pro
     await stopIndexerBootstrap(manager, lockClient)
   }
   process.once('SIGTERM', onSigterm)
-  stopFns.push(() => process.off('SIGTERM', onSigterm))
+  stopFns.push(() => {
+    process.off('SIGTERM', onSigterm)
+  })
 
   return getIndexerBootstrapStatus()
 }

@@ -17,7 +17,7 @@ import {
   type FinalityTier,
   type FinalityOptions,
   type LedgerSighting,
-} from '../lib/finality.js';
+} from '../lib/finality.ts';
 
 /** Parsed event types from the HelPhone contract */
 export type EventType = 'created' | 'accepted' | 'arrived' | 'resolved' | 'unknown' | 'federated_dispatch' | 'federated_ack' | 'checkpoint_committed';

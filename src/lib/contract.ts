@@ -1137,6 +1137,15 @@ const CONTRACT_ERROR_MESSAGES = {
   record_expert_verification: {
     2: "This wallet is not authorized to record the checkpoint.",
   },
+  create_request_idempotent: {
+    15: "This dispatch idempotency key was already used for a different request.",
+  },
+  accept_request_idempotent: {
+    15: "This dispatch idempotency key was already used for another responder operation.",
+  },
+  record_expert_verification_once: {
+    15: "This checkpoint idempotency key was reused for a different proof.",
+  },
   propose_transfer: {
     2: "Only the current contract owner can propose an ownership transfer.",
   },
@@ -1315,15 +1324,20 @@ export async function createRequest(
   const account = await server.getAccount(signerAddress);
   const payloadHex = encodeEncryptedPayload(encryptedPayload);
   const priorityIndex = PRIORITY_LEVELS.indexOf(options.priority);
+  const idempotencyKey = typeof options?.idempotencyKey === "string"
+    ? options.idempotencyKey
+    : "";
+  const operation = idempotencyKey ? "create_request_idempotent" : "create_request";
   const op = Operation.invokeContractFunction({
     contract: CONTRACT_ID,
-    function: "create_request",
+    function: operation,
     args: [
       scv(requester, { type: "address" }),
       scv(encodeCoord(lat, "lat"), { type: "i32" }),
       scv(encodeCoord(lng, "lng"), { type: "i32" }),
       scv(emergencyType, { type: "string" }),
       scv(Buffer.from(payloadHex, "hex"), { type: "bytes" }),
+      ...(idempotencyKey ? [scv(idempotencyKey, { type: "string" })] : []),
     ],
   });
 
@@ -1350,7 +1364,7 @@ export async function createRequest(
 
   let result;
   try {
-    result = await sendWrite(tx, wallet, "create_request");
+    result = await sendWrite(tx, wallet, operation);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/resource|budget|fee|limit/i.test(msg)) {
@@ -1385,6 +1399,7 @@ export async function acceptRequest(
   lng,
   etaSeconds,
   wallet,
+  idempotencyKey = "",
 ) {
   const signerAddress = await resolveWalletAddress(wallet, responder);
   if (!signerAddress) throw new Error("Wallet address is not available yet");
@@ -1402,13 +1417,14 @@ export async function acceptRequest(
     .addOperation(
       Operation.invokeContractFunction({
         contract: CONTRACT_ID,
-        function: "accept_request",
+        function: idempotencyKey ? "accept_request_idempotent" : "accept_request",
         args: [
           scv(responder, { type: "address" }),
           scv(guardNaN(Number(requestId), "requestId"), { type: "u64" }),
           scv(encodeCoord(lat, "lat"), { type: "i32" }),
           scv(encodeCoord(lng, "lng"), { type: "i32" }),
           scv(guardNaN(Number(etaSeconds), "etaSeconds"), { type: "u32" }),
+          ...(idempotencyKey ? [scv(idempotencyKey, { type: "string" })] : []),
         ],
       }),
     )
@@ -1417,7 +1433,11 @@ export async function acceptRequest(
 
   let result;
   try {
-    result = await sendWrite(tx, wallet, "accept_request");
+    result = await sendWrite(
+      tx,
+      wallet,
+      idempotencyKey ? "accept_request_idempotent" : "accept_request",
+    );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/resource|budget|fee|limit/i.test(msg)) {
@@ -1669,6 +1689,34 @@ export async function setAegisPrivacyParams(params, wallet) {
   return await sendWrite(tx, wallet, "set_privacy_params");
 }
 
+/** Upgrade the configured Aegis vault to the supplied 32-byte WASM hash. */
+export async function upgradeAegisVault(wasmHash, wallet) {
+  if (!AEGIS_VAULT_ID) throw new Error("VITE_AEGIS_VAULT_ID not configured");
+  const normalizedHash = String(wasmHash || "").replace(/^0x/i, "");
+  if (!/^[0-9a-f]{64}$/i.test(normalizedHash)) {
+    throw new Error("WASM hash must be exactly 32 bytes of hexadecimal");
+  }
+
+  const signerAddress = await resolveWalletAddress(wallet);
+  if (!signerAddress) throw new Error("Wallet address is not available yet");
+  await ensureAccountFunded(signerAddress);
+  const account = await server.getAccount(signerAddress);
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK,
+  })
+    .addOperation(
+      Operation.invokeContractFunction({
+        contract: assertValidContractId(AEGIS_VAULT_ID, "VITE_AEGIS_VAULT_ID"),
+        function: "upgrade",
+        args: [scv(Buffer.from(normalizedHash, "hex"), { type: "bytes" })],
+      }),
+    )
+    .setTimeout(30)
+    .build();
+  return await sendWrite(tx, wallet, "upgrade");
+}
+
 export async function validateAegisZone(publicInputsPrefix) {
   if (!AEGIS_VAULT_ID)
     throw new Error("VITE_AEGIS_VAULT_ID not configured — deploy aegis_vault first");
@@ -1822,6 +1870,7 @@ export async function recordExpertVerification(
   txHash,
   proofFingerprint,
   wallet,
+  idempotencyKey = "",
 ) {
   if (!walletAddress) throw new Error("Wallet address is not available yet");
 
@@ -1849,12 +1898,13 @@ export async function recordExpertVerification(
       .addOperation(
         Operation.invokeContractFunction({
           contract: CONTRACT_ID,
-          function: "record_expert_verification",
+          function: idempotencyKey ? "record_expert_verification_once" : "record_expert_verification",
           args: [
             scv(signerAddress, { type: "address" }),
             scv(action, { type: "string" }),
             scv(txHash || "", { type: "string" }),
             scv(proofFingerprint || "", { type: "string" }), // Use original for transaction
+            ...(idempotencyKey ? [scv(idempotencyKey, { type: "string" })] : []),
           ],
         }),
       )
@@ -1862,7 +1912,11 @@ export async function recordExpertVerification(
       .build();
 
     // Add timeout protection for CORS requests
-    const recordPromise = sendWrite(tx, wallet, "record_expert_verification");
+    const recordPromise = sendWrite(
+      tx,
+      wallet,
+      idempotencyKey ? "record_expert_verification_once" : "record_expert_verification",
+    );
     const timeoutPromise = new Promise((_, reject) =>
       setTimeout(() => reject(new Error("Request timeout")), 20000),
     );

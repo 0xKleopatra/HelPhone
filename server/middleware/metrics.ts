@@ -61,6 +61,16 @@ export function renderPrometheus(families: MetricFamily[]): string {
   return lines.join('\n') + '\n'
 }
 
+/** Render the process-local HTTP, indexer, duration, and cache families. */
+export function renderMetrics(): string {
+  return renderPrometheus([
+    httpRequestFamily(),
+    ...durationFamilies(),
+    ...indexerBootstrapMetricFamilies(),
+    ...cacheMetricFamilies(),
+  ])
+}
+
 // ── HTTP request counters ─────────────────────────────────────────────────────
 // Scoped per process; under the cluster (server/bootstrap/cluster.ts) each worker reports
 // its own counts, which Prometheus sums across scrape targets.

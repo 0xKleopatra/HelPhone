@@ -20,7 +20,7 @@ export function hasAuthHeaders(req: Request): boolean {
 }
 
 async function cryptoVerifiers() {
-  return import('../../src/lib/crypto.js')
+  return import('../../src/lib/crypto.ts')
 }
 
 type KeyGenerationState = {

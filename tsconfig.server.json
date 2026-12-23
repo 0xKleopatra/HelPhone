@@ -6,6 +6,9 @@
     "moduleResolution": "NodeNext",
     "outDir": "dist/server",
     "rootDir": "server",
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "noEmit": true,
     "skipLibCheck": true,
 
     /* Strictness */

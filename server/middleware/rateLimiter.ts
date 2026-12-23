@@ -1,6 +1,6 @@
 import { rateLimit, type Options } from 'express-rate-limit'
 import type { NextFunction, Request, Response } from 'express'
-import { isWhitelisted } from './whitelist.js'
+import { isWhitelisted } from './whitelist.ts'
 
 /**
  * Rate-limit tiers.

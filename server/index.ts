@@ -43,75 +43,77 @@ const PORT = process.env.PORT || 3001
 
 export const { engine: chaosEngine, startup: chaosStartup } = mw.createChaos()
 export const deployManager = createDeployManager()
-// Loads and validates public/config.json → dispatch; an invalid bound fails boot (#1077).
 const dispatch = createDispatchRouters()
 
 export const app = express()
-mw.installCoreMiddleware(app)
-routes.installProbeRoutes(app, { deployManager, dispatch })
-export const { whitelistStore } = mw.installTrafficControls(app, { chaosEngine })
-realtime.installRealtimeRoutes(app)
-snapshots.installSnapshotRoutes(app)
-routes.installFeatureRoutes(app, { dispatch })
-routes.installFrontend(app)
-app.use(mw.errorHandler)
+
+// Middleware order is intentional: probes remain available during overload,
+// while application routes run behind admission, whitelist, and rate controls.
+middleware.installCoreMiddleware(app)
+installProbeRoutes(app, { deployManager, dispatch })
+export const { whitelistStore } = middleware.installTrafficControls(app, { chaosEngine })
+installRealtimeRoutes(app)
+installSnapshotRoutes(app)
+installFeatureRoutes(app, { dispatch })
+installFrontend(app)
+app.use(middleware.errorHandler)
 
 export function startServer() {
   const background = process.env.NODE_ENV !== 'test'
   const stopReload = startRuntimeConfigReload()
-  void database.runStartupMigrations()
+  void runStartupMigrations()
+
   const server = createServer(app)
-  const live = realtime.attachRealtime(server, { deployManager })
-  const stopPoller = background ? indexer.startContractEventPoller() : () => {}
+  const realtime = attachRealtime(server, { deployManager })
   let stopSnapshots = () => {}
   let stopMaintenance = () => {}
 
+  applyKeepAliveTuning(server)
   server.listen(PORT, () => {
     console.log(`HelPhone server ${process.pid} on http://localhost:${PORT}`)
-    stopMaintenance = database.startDatabaseMaintenance()
-    if (background) stopSnapshots = snapshots.startSnapshotCron()
-    ensureProver().catch((err) => console.error('[prover] Init failed:', err))
+    if (!background) return
+
+    stopMaintenance = startDatabaseMaintenance()
+    stopSnapshots = startSnapshotCron()
+    void ensureProver().catch((err) => console.error('[prover] Init failed:', err))
+
+    if (process.env.DATABASE_URL) {
+      void startIndexerBootstrap({
+        rpcUrl: process.env.SOROBAN_RPC_URL || RPC_URL,
+        networkPassphrase:
+          process.env.SOROBAN_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015',
+        contractId: process.env.INDEXER_CONTRACT_ID || CONTRACT_ID,
+        pollIntervalMs: Number(process.env.INDEXER_POLL_INTERVAL_MS || 15_000),
+        renewalIntervalMs: Number(process.env.INDEXER_RENEWAL_INTERVAL_MS || 60_000),
+        renewalContractIds: (process.env.INDEXER_RENEWAL_CONTRACT_IDS || process.env.INDEXER_CONTRACT_ID || CONTRACT_ID)
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean),
+        rentEnvelopeMaxStroops: Number(process.env.INDEXER_RENT_ENVELOPE_MAX_STROOPS || 0),
+        dbPool: getPool(),
+      }).catch((err) => console.error('[bootstrap.indexer] failed to start', err))
+    }
   })
-  applyKeepAliveTuning(server)
 
   registerShutdown({
     server,
     deployManager,
     steps: [
-      { name: 'timers', run: () => [stopReload, stopPoller, stopSnapshots, stopMaintenance].forEach((stop) => stop()) },
-      { name: 'realtime', run: () => live.close() },
+      {
+        name: 'timers',
+        run: () => {
+          stopReload()
+          stopSnapshots()
+          stopMaintenance()
+        },
+      },
+      { name: 'indexer', run: () => stopIndexerBootstrap() },
+      { name: 'realtime', run: () => realtime.close() },
       { name: 'telemetry', run: () => shutdownTelemetry() },
     ],
   })
-)
-if (process.env.NODE_ENV !== 'test') app.use(generalLimiter)
-app.use('/api/auth/passkey', createPasskeyAuthRouter())
-app.use(createDispatchPriorityMiddleware())
-const dispatchRouters = createDispatchRouters()
-const federationRouter = createFederationRouter()
-app.use('/api/v1/dispatch', apiVersionMiddleware('v1'), dispatchRouters.api)
-app.use('/api/v1/sync', apiVersionMiddleware('v1'), syncRouter)
-app.use('/api/v1/history', apiVersionMiddleware('v1'), historyRouter)
-app.use('/api/v1/federation', apiVersionMiddleware('v1'), federationRouter)
-app.use('/api/dispatch', apiVersionMiddleware('v0'), dispatchRouters.api)
-app.use('/metrics', dispatchRouters.metrics)
-app.use('/api/sync', apiVersionMiddleware('v0'), syncRouter)
-app.use('/api/history', apiVersionMiddleware('v0'), historyRouter)
-app.use('/api/federation', apiVersionMiddleware('v0'), federationRouter)
-app.use('/docs', createDocsRouter())
-app.use('/api/events', eventsRouter)
 
-// #1115: Mount the ZK, OG-preview and supply-chain routes in production.
-app.use('/zk', zkRouter)
-
-const ogRedis = await getRedis()
-if (ogRedis) {
-  const ogClient = ogRedis as unknown as {
-    getBuffer(key: string): Promise<Buffer | null>
-    setex(key: string, ttl: number, buf: Buffer): Promise<unknown>
-    del(key: string): Promise<number>
-  }
-  app.use('/api/og-preview', createOGPreviewRouter(ogClient))
+  return server
 }
 
 const { api: supplyChainApi, metrics: supplyChainMetrics } = createSupplyChainRouters()

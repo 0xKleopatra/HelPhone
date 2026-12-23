@@ -279,7 +279,7 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
   let acquired: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>; release: () => void } | undefined;
 
   if (!active) {
-    const { getClient } = await import('./connection.js');
+    const { getClient } = await import('./connection.ts');
     const client = await getClient();
     acquired = client;
     active = {
@@ -303,7 +303,7 @@ export async function runMigrations(options: RunMigrationsOptions = {}): Promise
       return report;
     }
 
-    const { getReplicationLagMs } = await import('./connection.js');
+    const { getReplicationLagMs } = await import('./connection.ts');
     const lagMs = await getReplicationLagMs();
     if (lagMs > 15_000 && !(options as any)?.urgent) {
       report.error = 'Replication lag exceeds 15s threshold (refusing non-urgent migrations)';

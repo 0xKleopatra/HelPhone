@@ -2,7 +2,7 @@
  * Database lifecycle at boot (#1076: moved out of server/index.js).
  */
 
-import { startMaintenanceScheduler } from '../db/maintenance.js'
+import { startMaintenanceScheduler } from '../db/maintenance.ts'
 import { getMaintenanceConfig } from '../env.js'
 
 /**
@@ -10,7 +10,7 @@ import { getMaintenanceConfig } from '../env.js'
  * Non-fatal: the server keeps serving if the database is unreachable.
  */
 export function runStartupMigrations(): Promise<void> {
-  return import('../db/migrator.js')
+  return import('../db/migrator.ts')
     .then(({ runMigrationsAtStartup }) => runMigrationsAtStartup())
     .then(() => undefined)
     .catch((err) => console.error('[migrate] startup failure:', err))

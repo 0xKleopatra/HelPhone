@@ -152,3 +152,23 @@ The HP-014 pin numbering is not defined in this repository. The `crypto-pins.jso
 - Open: pin `VK_MANIFEST_PUBLIC_KEY_JWK`; call `negotiateVk` before the PWA trusts a
   cached VK; persist the held VK identity alongside the cached circuit; hot-reload the
   server VK (the server still needs a restart); the on-chain `vk_hash` upgrade.
+
+## Checkpoint submission idempotency
+
+The browser persists checkpoint submissions in the versioned outbox and only
+renders Stellar Expert links after Horizon returns the confirmed transaction
+hash and ledger. Wallet disconnects and ambiguous RPC outcomes remain
+`submitted-pending`; after the ten-minute reconciliation window, an explicit
+retry preserves the same dispatch UUID, nullifier, and idempotency key.
+
+The HelPhone contract has idempotent `create_request`, `accept_request`, and
+`record_expert_verification` entry points using a dispatch-derived key. These
+changes must be deployed together with the matching frontend ABI. Existing
+request history is stored in a bounded ring buffer, so idempotency mappings
+are separate from verification history and must remain in contract storage.
+
+Run `npm test` for lifecycle/concurrency coverage. The checkpoint-race
+simulation is `npm run spike:checkpoint-race -- --submit
+--kill-wallet-midflight --n 3`; its output is recorded separately in
+`docs/spikes/results/checkpoint-submission-race.json`. It is not a testnet
+submission or recursive-proof benchmark; `npm run spike:zk` runs the latter.

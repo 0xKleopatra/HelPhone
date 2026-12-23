@@ -6,6 +6,57 @@
  */
 import { z } from 'zod';
 
+export const CORS_MAX_AGE = 86400;
+
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://helphone.com',
+  'https://staging.helphone.com',
+];
+
+function escapeOriginPattern(pattern: string): string {
+  return pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function compileOriginPattern(raw: string): RegExp | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const explicitRegex = /\\|\.\*|^\^|\$$/.test(trimmed);
+  let source: string;
+  if (explicitRegex) {
+    source = trimmed;
+    if (!source.startsWith('^')) source = `^${source}`;
+    if (!source.endsWith('$')) source += '$';
+  } else if (trimmed.includes('*')) {
+    source = `^${trimmed.split('*').map(escapeOriginPattern).join('.*')}$`;
+  } else {
+    source = `^${escapeOriginPattern(trimmed)}$`;
+  }
+  try {
+    return new RegExp(source);
+  } catch {
+    try {
+      return new RegExp(`^${escapeOriginPattern(trimmed)}$`);
+    } catch {
+      return null;
+    }
+  }
+}
+
+export function parseAllowedOrigins(raw?: string): string[] {
+  if (!raw?.trim()) return [...DEFAULT_ALLOWED_ORIGINS];
+  return raw.split(',').map((origin) => origin.trim()).filter(Boolean);
+}
+
+export function getAllowedOriginPatterns(): string[] {
+  return parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
+}
+
+export function getAllowedOriginRegexes(): RegExp[] {
+  return getAllowedOriginPatterns()
+    .map(compileOriginPattern)
+    .filter((pattern): pattern is RegExp => pattern !== null);
+}
+
 export const serverEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(3001),

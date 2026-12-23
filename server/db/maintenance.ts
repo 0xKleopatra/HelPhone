@@ -18,7 +18,7 @@
  * never aborts the rest of the pass.
  */
 import { getMaintenanceConfig, type MaintenanceConfig } from '../env.js'
-import { withClient } from './connection.js'
+import { withClient } from './connection.ts'
 import { runPartitionEviction } from './partitionEviction.js'
 import { findDuplicateIndexes, findUnusedIndexes } from './indexOptimizer.js'
 import { ensureUpcomingMonthlyPartitions } from './partitioning.js'
@@ -119,7 +119,7 @@ export async function runMaintenance(deps: MaintenanceDeps = {}): Promise<Mainte
 
   running = true
   try {
-    const { getReplicationLagMs } = await import('./connection.js');
+    const { getReplicationLagMs } = await import('./connection.ts');
     const lagMs = await getReplicationLagMs();
     if (lagMs > 30_000) {
       log('[db-maintenance] paused due to replication lag > 30s', { lagMs });

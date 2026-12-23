@@ -3,7 +3,7 @@
  * and verifies that critical search queries use the composite indexes
  * added in migrations/20260506000000_indexes.sql (via EXPLAIN).
  */
-import { query } from './connection.js';
+import { query } from './connection.ts';
 
 type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
 
