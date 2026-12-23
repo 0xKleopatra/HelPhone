@@ -1,6 +1,5 @@
 import { Router } from 'express'
 import { createHash } from 'node:crypto'
-import { z } from 'zod'
 import { getDomainStore, type DomainStore } from '../lib/domainStore.ts'
 import { invalidateIncident } from '../lib/sqlCache.ts'
 import {
@@ -10,8 +9,18 @@ import {
 } from '../../src/lib/crdt.js'
 import type { LwwOperation, VectorClock } from '../../src/lib/crdt.js'
 import { computeReconciliationMerge, type AnnotatedOperation } from '../../src/lib/crdtAdvanced.js'
-import { isValidVector, stateDigest, sumVector } from '../../src/lib/syncIntegrity.js'
+import { stateDigest, sumVector } from '../../src/lib/syncIntegrity.js'
 import { compareForPaging, cutPage } from '../../src/lib/syncPaging.js'
+import { parseOrReject, sendValidationError } from '../middleware/validate.ts'
+import {
+  crdtOperationSchema,
+  deltasQuerySchema,
+  flushSchema,
+  peerDeltaSchema,
+  peerOperationSchema,
+  sinceVectorSchema,
+  syncPushSchema,
+} from '../schemas/index.ts'
 
 export const localCrdtStore = new LwwElementSet('server-sync', process.env.TENANT || 'local')
 
@@ -25,11 +34,6 @@ export function clearCommittedDeviceSeq(): void {
 type Operation = { key: string; value?: unknown; deleted: boolean; actor: string; counter: number; timestamp: number }
 const operations = new Map<string, Operation>()
 
-const flushSchema = z.object({
-  incidentId: z.string().min(1),
-  baseVersion: z.number().int().positive(),
-  patch: z.record(z.unknown()),
-})
 
 /**
  * Offline outbox sync + CRDT operations.
@@ -77,19 +81,14 @@ const sha256 = (text: string): string => createHash('sha256').update(text).diges
 
 const DEFAULT_PAGE_LIMIT = 500
 const MAX_PAGE_LIMIT = 1000
+const deltasQueryParams = deltasQuerySchema(DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT)
 /** Base snapshots are compacted and rebuilt at most once an hour (#930). */
 export const SNAPSHOT_TTL_MS = 60 * 60 * 1000
 
 /** Parses `since_vector`. Absent means "from zero"; malformed means null (400). */
 export function parseSinceVector(raw: unknown): VectorClock | null {
-  if (raw === undefined) return {}
-  if (typeof raw !== 'string') return null
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    return isValidVector(parsed) ? (parsed as VectorClock) : null
-  } catch {
-    return null
-  }
+  const parsed = sinceVectorSchema.safeParse(raw)
+  return parsed.success ? (parsed.data as VectorClock) : null
 }
 
 export interface CompactedSnapshot {
@@ -141,11 +140,9 @@ export function createSyncRouter(options: { store?: DomainStore } = {}): Router 
   const router = Router()
 
   router.post('/', (req, res) => {
-    const incoming: (AnnotatedOperation & { device_id?: string; seq?: number })[] = Array.isArray(req.body?.operations)
-      ? req.body.operations
-      : []
-    const zone = typeof req.body?.zone === 'string' ? req.body.zone : undefined
-    const epoch = typeof req.body?.epoch === 'number' ? req.body.epoch : undefined
+    const body = syncPushSchema.parse(req.body ?? {})
+    const incoming = body.operations as (AnnotatedOperation & { device_id?: string; seq?: number })[]
+    const { zone, epoch } = body
     let allDeduped = incoming.length > 0
 
     const validIncoming: AnnotatedOperation[] = []
@@ -161,7 +158,7 @@ export function createSyncRouter(options: { store?: DomainStore } = {}): Router 
         allDeduped = false
       }
 
-      if (typeof op?.actor !== 'string' || !Number.isSafeInteger(op?.counter) || op.counter < 1) continue
+      if (!crdtOperationSchema.safeParse(op).success) continue
       validIncoming.push(op)
     }
 
@@ -192,7 +189,7 @@ export function createSyncRouter(options: { store?: DomainStore } = {}): Router 
       }
     }
 
-    const remoteClock: VectorClock = (req.body?.vectorClock as VectorClock) || {}
+    const remoteClock: VectorClock = (body.vectorClock as VectorClock) || {}
     const deltas = localCrdtStore.delta(remoteClock)
     const isNoOp = (allDeduped || (!appliedAny && validIncoming.length > 0)) && incoming.length > 0
 
@@ -220,17 +217,9 @@ export function createSyncRouter(options: { store?: DomainStore } = {}): Router 
   })
 
   router.post('/flush', (req, res) => {
-    const parsed = flushSchema.safeParse(req.body)
-    if (!parsed.success) {
-      res.status(422).json({
-        error: 'validation_failed',
-        issues: parsed.error.issues.map((issue) => ({
-          path: issue.path.join('.') || 'body',
-          message: issue.message,
-        })),
-      })
-      return
-    }
+    // 422 matches the GraphQL ValidationError contract (see header).
+    const parsed = parseOrReject(res, flushSchema, req.body ?? {}, { status: 422 })
+    if (!parsed) return
 
     const result = store.syncFlush(parsed.data)
     if (result.__typename === 'SyncSuccess') {
@@ -246,21 +235,16 @@ export function createSyncRouter(options: { store?: DomainStore } = {}): Router 
       })
       return
     }
-    res.status(422).json({ error: result.error, issues: result.issues })
+    sendValidationError(res, result.issues, { status: 422, error: result.error })
   })
 
   // Paged deltas (#930). Pages are a global prefix of the delta stream in
   // canonical order, so `next_vector` never skips an operation and a follow-up
   // request never repeats one. `checksum` is SHA-256 of the page's JSON.
   router.get('/deltas', (req, res) => {
-    const sinceVector = parseSinceVector(req.query.since_vector)
-    if (!sinceVector) {
-      res.status(400).json({ error: 'invalid_since_vector' })
-      return
-    }
-
-    const requested = parseInt(req.query.limit as string, 10) || DEFAULT_PAGE_LIMIT
-    const limit = Math.min(MAX_PAGE_LIMIT, Math.max(1, requested))
+    const query = parseOrReject(res, deltasQueryParams, req.query, { root: 'query', error: 'invalid_since_vector' })
+    if (!query) return
+    const { since_vector: sinceVector, limit } = query.data as { since_vector: VectorClock; limit: number }
     const ordered = localCrdtStore.delta(sinceVector).sort(compareForPaging)
     const page = cutPage(ordered, limit)
 
@@ -312,13 +296,14 @@ export function createSyncRouter(options: { store?: DomainStore } = {}): Router 
   })
 
   router.post('/peer-delta', (req, res) => {
-    const peerInstance = req.body?.peerInstance || 'peer'
-    const operations: LwwOperation[] = Array.isArray(req.body?.operations) ? req.body.operations : []
-    const remoteClock: VectorClock = (req.body?.vectorClock as VectorClock) || {}
+    const body = peerDeltaSchema.parse(req.body ?? {})
+    const peerInstance = body.peerInstance
+    const operations = body.operations as LwwOperation[]
+    const remoteClock: VectorClock = (body.vectorClock as VectorClock) || {}
 
     let mergedCount = 0
     for (const op of operations) {
-      if (!op || typeof op.actor !== 'string') continue
+      if (!peerOperationSchema.safeParse(op).success) continue
       const namespacedOp: LwwOperation = {
         ...op,
         instance: op.instance || peerInstance,

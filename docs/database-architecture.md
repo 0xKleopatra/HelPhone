@@ -226,6 +226,17 @@ LIMIT $limit;
 Cursors are base64-encoded strings: `${server_seq}:${id}`.
 - Paginating across partition boundaries guarantees zero row skips and zero duplicate rows even while catch-up replay moves the replica snapshot.
 
+### Shared paginator: `server/lib/keysetPage.ts` (#1079)
+
+Every history list pages through one helper, `keysetPage()`, so cursor math and the lag tier live in one place:
+
+- **Cursor codec** — `seqIdCursorCodec` encodes/decodes the `(server_seq, id)` key and supplies the single comparator used for both sorting and the "after cursor" filter. A malformed cursor is a 400 before any connection is taken.
+- **Lag-tier resolver** — defaults to `getHistoryConn`, called on **every page**, so a walk that crosses the lag budget mid-way switches to the primary reserve or gets `209 Stale` on that page.
+- **Sources** — tried in order (e.g. Postgres `dispatch_log`, then the in-memory store); each returns up to `limit + 1` rows after the key. A `null` hands over to the next source.
+- **Row mapper** — optional; handlers shape the response body themselves, so v0 and v1 bodies stay byte-identical.
+
+A next cursor is issued only when the look-ahead row exists, so the last page never carries a cursor to an empty page. `X-Next-Cursor`, `X-Replica-Lag-Ms` and `X-As-Of-LSN` are set by the helper on every response. New history endpoints must call `keysetPage()` rather than paging by hand.
+
 ## 3. Transactional Exactly-Once Indexer (`server/indexer/exporter.ts`)
 
 To prevent replay duplicates or dropped batches across daemon restarts and failovers:

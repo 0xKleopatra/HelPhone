@@ -11,8 +11,22 @@
  */
 import { Router, type Request, type Response } from 'express';
 import type { ParsedEvent, CustodyMarker } from '../indexer/parser.js';
-import { getHistoryConn, getReplicationLagMs, getAsOfLsn, REPLICA_LAG_BUDGET_MS } from '../db/connection.ts';
-import { parseMultiContractEvents } from '../indexer/eventIdentity.ts';
+import { getReplicationLagMs, getAsOfLsn } from '../db/connection.ts';
+import {
+  compareSeqId,
+  decodeSeqIdCursor,
+  encodeSeqIdCursor,
+  isAfterSeqId,
+  keysetPage,
+  seqIdCursorCodec,
+  sliceAfter,
+  type CursorCodec,
+  type KeysetSourceArgs,
+  type SeqIdKey,
+  type SeqIdRow,
+} from '../lib/keysetPage.ts';
+import { validate, validated } from '../middleware/validate.ts';
+import { historyEventsQuerySchema, historyListQuerySchema, historyRequestParamsSchema } from '../schemas/index.ts';
 
 const router = Router();
 
@@ -48,73 +62,21 @@ export function clearHistoryEvents(): void {
   globalHistorySeq = 0;
 }
 
-export function encodeCursor(seq: number, id: string | number): string {
-  return Buffer.from(`${seq}:${id}`).toString('base64url');
-}
-
-export function decodeCursor(cursorStr: string): { seq: number; id: string } | null {
-  try {
-    const raw = Buffer.from(cursorStr, 'base64url').toString('utf8');
-    const idx = raw.indexOf(':');
-    if (idx !== -1) {
-      const seq = parseInt(raw.slice(0, idx), 10);
-      const id = raw.slice(idx + 1);
-      if (Number.isFinite(seq)) return { seq, id };
-    }
-  } catch {}
-  return null;
-}
-
-type HistoryKeyed = { server_seq?: number; id?: string | number };
-
-/** Code-unit comparison. Sort and cursor filter must use the same order, so this is used everywhere. */
-function compareText(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
+// Cursor math lives in server/lib/keysetPage.ts (#1079); these names are kept
+// for existing importers.
+export const encodeCursor = encodeSeqIdCursor;
+export const decodeCursor = decodeSeqIdCursor;
 /** Total order for keyset paging: (server_seq, id). */
-export function compareHistoryKey(a: HistoryKeyed, b: HistoryKeyed): number {
-  const seqDiff = (a.server_seq || 0) - (b.server_seq || 0);
-  if (seqDiff !== 0) return seqDiff;
-  return compareText(String(a.id || ''), String(b.id || ''));
-}
-
+export const compareHistoryKey = compareSeqId;
 /** True when the row sorts strictly after the cursor position. */
-export function isAfterCursor(row: HistoryKeyed, cursor: { seq: number; id: string }): boolean {
-  const s = row.server_seq || 0;
-  const id = String(row.id || '');
-  return s > cursor.seq || (s === cursor.seq && compareText(id, cursor.id) > 0);
-}
+export const isAfterCursor = isAfterSeqId;
 
-/**
- * Reads the `cursor` query parameter. An absent or empty value means the first
- * page. A present but undecodable value is rejected instead of being treated
- * as the first page, which would make a client loop forever.
- */
-function parseCursorParam(raw: unknown): { ok: true; cursor: { seq: number; id: string } | null } | { ok: false } {
-  if (raw === undefined || raw === '') return { ok: true, cursor: null };
-  if (typeof raw !== 'string') return { ok: false };
-  const cursor = decodeCursor(raw);
-  return cursor ? { ok: true, cursor } : { ok: false };
-}
+type HistoryRow = (typeof eventHistoryStore)[number];
+const historyCodec = seqIdCursorCodec as CursorCodec<SeqIdKey, HistoryRow>;
 
-/**
- * Every history response carries X-Next-Cursor. An empty value means there is
- * no next page, so clients can rely on the header always being present.
- */
-function setNextCursor(res: Response, nextCursor: string | null): void {
-  res.setHeader('X-Next-Cursor', nextCursor ?? '');
-}
-
-function staleResponse(res: Response, conn: { lagMs: number; asOfLsn: string; tier: string }) {
-  res.setHeader('Retry-After', '5');
-  return res.status(209).json({
-    stale: true,
-    tier: conn.tier,
-    lagMs: conn.lagMs,
-    asOfLsn: conn.asOfLsn,
-    error: `Replica replication lag exceeds ${REPLICA_LAG_BUDGET_MS / 1000}s budget and primary reserve is unavailable`,
-  });
+/** In-memory source: the fallback store, ordered and cut by the shared codec. */
+function memorySource(rows: () => HistoryRow[]) {
+  return ({ key, take }: KeysetSourceArgs<SeqIdKey>) => sliceAfter(historyCodec, rows(), key).slice(0, take);
 }
 
 // Attach lag and LSN headers to every history response
@@ -132,55 +94,37 @@ router.use(async (_req: Request, res: Response, next) => {
  * GET /api/history
  * Keyset cursor pagination over timeline / dispatch log.
  */
-router.get('/', async (req: Request, res: Response) => {
-  const parsed = parseCursorParam(req.query.cursor);
-  if (!parsed.ok) return res.status(400).json({ error: 'Malformed cursor' });
-  const cursor = parsed.cursor;
-  const limit = Math.min(500, Math.max(1, parseInt(req.query.limit as string, 10) || 50));
+router.get('/', validate({ query: historyListQuerySchema }), async (req: Request, res: Response) => {
+  const { cursor, limit } = validated<{ query: { cursor?: string; limit: number } }>(req).query;
 
-  const conn = await getHistoryConn(REPLICA_LAG_BUDGET_MS);
-  try {
-    res.setHeader('X-Replica-Lag-Ms', String(Math.round(conn.lagMs)));
-    res.setHeader('X-As-Of-LSN', conn.asOfLsn);
-
-    if (conn.isStale) return staleResponse(res, conn);
-
-    if (conn.client && typeof conn.client.query === 'function') {
-      try {
-        let querySql = 'SELECT * FROM dispatch_log ';
-        const params: unknown[] = [];
-        if (cursor) {
-          querySql += 'WHERE (server_seq > $1 OR (server_seq = $1 AND id > $2)) ';
-          params.push(cursor.seq, cursor.id);
-        }
-        querySql += `ORDER BY server_seq ASC, id ASC LIMIT $${params.length + 1}`;
-        params.push(limit);
-
-        const result = await conn.client.query(querySql, params);
-        if (Array.isArray(result?.rows) && result.rows.length > 0) {
-          const rows = result.rows as any[];
-          const last = rows[rows.length - 1];
-          const nextCursor = rows.length === limit ? encodeCursor(Number(last.server_seq || 0), last.id) : null;
-          setNextCursor(res, nextCursor);
-          return res.json(rows);
-        }
-      } catch {
-        // Fall back to in-memory store
+  /** dispatch_log in Postgres; null (fall back to memory) when unavailable or empty. */
+  const sqlSource = async ({ conn, key, take }: KeysetSourceArgs<SeqIdKey>) => {
+    if (!conn.client || typeof conn.client.query !== 'function') return null;
+    try {
+      let querySql = 'SELECT * FROM dispatch_log ';
+      const params: unknown[] = [];
+      if (key) {
+        querySql += 'WHERE (server_seq > $1 OR (server_seq = $1 AND id > $2)) ';
+        params.push(key.seq, key.id);
       }
+      querySql += `ORDER BY server_seq ASC, id ASC LIMIT $${params.length + 1}`;
+      params.push(take);
+      const result = await conn.client.query(querySql, params);
+      return Array.isArray(result?.rows) && result.rows.length > 0 ? (result.rows as HistoryRow[]) : null;
+    } catch {
+      return null;
     }
+  };
 
-    let items = [...eventHistoryStore].sort(compareHistoryKey);
-    if (cursor) items = items.filter((e) => isAfterCursor(e, cursor));
-
-    const paged = items.slice(0, limit);
-    const lastItem: any = paged[paged.length - 1];
-    const nextCursor = lastItem && paged.length === limit ? encodeCursor(lastItem.server_seq || 0, lastItem.id || '') : null;
-    setNextCursor(res, nextCursor);
-
-    return res.json(paged);
-  } finally {
-    conn.release();
-  }
+  const page = await keysetPage<SeqIdKey, HistoryRow>({
+    res,
+    cursor,
+    limit,
+    codec: historyCodec,
+    sources: [sqlSource, memorySource(() => eventHistoryStore)],
+  });
+  if (!page.ok) return;
+  return res.json(page.items);
 });
 
 /**
@@ -190,72 +134,55 @@ router.get('/', async (req: Request, res: Response) => {
  * demarcation. Pages are ordered by (server_seq, id). The legacy `page` offset
  * parameter is no longer honoured; pass the `X-Next-Cursor` value as `cursor`.
  */
-router.get('/events', async (req: Request, res: Response) => {
-  const parsed = parseCursorParam(req.query.cursor);
-  if (!parsed.ok) return res.status(400).json({ error: 'Malformed cursor' });
-  const cursor = parsed.cursor;
-  const limitNum = Math.min(500, Math.max(1, parseInt(req.query.limit as string, 10) || 50));
+router.get('/events', validate({ query: historyEventsQuerySchema }), async (req: Request, res: Response) => {
+  const query = validated<{
+    query: {
+      cursor?: string;
+      limit: number;
+      type?: string;
+      origin_instance?: string;
+      custody_marker?: string;
+      include_foreign: string;
+    };
+  }>(req).query;
 
-  const conn = await getHistoryConn(REPLICA_LAG_BUDGET_MS);
   try {
-    res.setHeader('X-Replica-Lag-Ms', String(Math.round(conn.lagMs)));
-    res.setHeader('X-As-Of-LSN', conn.asOfLsn);
+    let total = 0;
+    const filtered = () => {
+      let rows = [...eventHistoryStore];
+      if (query.include_foreign === 'false') {
+        rows = rows.filter((e) => !e.custodyMarker || e.custodyMarker === 'local_verified');
+      }
+      if (query.type) rows = rows.filter((e) => e.eventType === query.type);
+      if (query.origin_instance) rows = rows.filter((e) => e.originInstance === query.origin_instance);
+      if (query.custody_marker) rows = rows.filter((e) => e.custodyMarker === query.custody_marker);
+      total = rows.length;
+      return rows;
+    };
 
-    if (conn.isStale) return staleResponse(res, conn);
-
-    const {
-      type,
-      origin_instance,
-      custody_marker,
-      include_foreign = 'true',
-    } = req.query;
-
-    let filtered = [...eventHistoryStore];
-
-    if (include_foreign === 'false') {
-      filtered = filtered.filter(
-        (e) => !e.custodyMarker || e.custodyMarker === 'local_verified'
-      );
-    }
-
-    if (type) {
-      filtered = filtered.filter((e) => e.eventType === type);
-    }
-
-    if (origin_instance) {
-      filtered = filtered.filter((e) => e.originInstance === origin_instance);
-    }
-
-    if (custody_marker) {
-      filtered = filtered.filter((e) => e.custodyMarker === custody_marker);
-    }
-
-    const total = filtered.length;
-    filtered.sort(compareHistoryKey);
-    if (cursor) filtered = filtered.filter((e) => isAfterCursor(e, cursor));
-
-    const paged = filtered.slice(0, limitNum);
-    const hasMore = filtered.length > paged.length;
-    const lastItem: any = paged[paged.length - 1];
-    const nextCursor = hasMore && lastItem ? encodeCursor(lastItem.server_seq || 0, lastItem.id || '') : null;
-    setNextCursor(res, nextCursor);
+    const page = await keysetPage<SeqIdKey, HistoryRow>({
+      res,
+      cursor: query.cursor,
+      limit: query.limit,
+      codec: historyCodec,
+      sources: [memorySource(filtered)],
+    });
+    if (!page.ok) return;
 
     res.json({
-      events: paged,
+      events: page.items,
       pagination: {
-        limit: limitNum,
+        limit: query.limit,
         total,
-        hasMore,
-        nextCursor,
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
       },
-      lagMs: conn.lagMs,
-      asOfLsn: conn.asOfLsn,
+      lagMs: page.lagMs,
+      asOfLsn: page.asOfLsn,
     });
   } catch (error) {
     console.error('[History] Error querying events:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  } finally {
-    conn.release();
+    if (!res.headersSent) res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -264,7 +191,7 @@ router.get('/events', async (req: Request, res: Response) => {
  *
  * Get all events for a specific emergency request across local and peer sources.
  */
-router.get('/events/:requestId', async (req: Request, res: Response) => {
+router.get('/events/:requestId', validate({ params: historyRequestParamsSchema }), async (req: Request, res: Response) => {
   try {
     const { requestId } = req.params;
     const events = eventHistoryStore.filter((e) => e.requestId === requestId);
@@ -286,7 +213,7 @@ router.get('/events/:requestId', async (req: Request, res: Response) => {
  * Merged cross-border timeline with explicit provenance demarcation.
  * Flagged for tamper evidence and peer custody tracking.
  */
-router.get('/timeline/:requestId', async (req: Request, res: Response) => {
+router.get('/timeline/:requestId', validate({ params: historyRequestParamsSchema }), async (req: Request, res: Response) => {
   try {
     const { requestId } = req.params;
     const events = eventHistoryStore.filter((e) => e.requestId === requestId);
