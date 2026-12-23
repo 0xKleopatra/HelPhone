@@ -15,7 +15,8 @@ export const STAGING_BUFFER_COUNT = 2;
 export async function isWebGPUAvailable(nav = globalThis.navigator) {
   if (!nav?.gpu) return false;
   try {
-    return Boolean(await nav.gpu.requestAdapter());
+    const { probeWebGpuOperational } = await import("../renderTier.ts");
+    return probeWebGpuOperational(nav);
   } catch {
     return false;
   }

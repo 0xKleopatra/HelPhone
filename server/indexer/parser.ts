@@ -47,6 +47,8 @@ export interface ParsedEvent {
 /**
  * Map contract event topic to a typed event name.
  */
+export { parseMultiContractEvents, eventIdentityKey, isCascadeEvent } from './eventIdentity.ts';
+
 export function classifyEvent(topics: string[]): EventType {
   const topic = topics[0]?.toLowerCase() || '';
 

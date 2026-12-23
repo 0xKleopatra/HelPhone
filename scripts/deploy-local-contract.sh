@@ -52,3 +52,8 @@ cat > "${OUT_FILE}" <<EOF
 EOF
 
 echo "[deploy-local-contract] deployed ${CONTRACT_ID} — wrote ${OUT_FILE}"
+echo "[deploy-local-contract] ISP-021 cascade contracts (aegis_vault, emergency_vault, helphone_dao, maintainer_vault)"
+echo "  Build each crate under contracts/, deploy with stellar contract deploy, then set:"
+echo "  VITE_HELPHONE_DAO_CONTRACT_ID VITE_AEGIS_VAULT_ID VITE_EMERGENCY_VAULT_ID VITE_MAINTAINER_VAULT_ID"
+echo "  After deploy, admin must configure_cascade_vaults / configure_cascade / configure_authority."
+echo "  This script does not invent or write cascade contract IDs."

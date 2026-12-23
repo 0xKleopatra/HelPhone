@@ -94,12 +94,23 @@ export async function startIndexerBootstrap(config: IndexerBootstrapConfig): Pro
   stopFns.push(() => abort.abort())
 
   // Indexer daemon (leader-only). Runs until aborted.
+  const cascadeIds = [
+    config.contractId,
+    process.env.HELPHONE_DAO_CONTRACT_ID,
+    process.env.AEGIS_VAULT_ID,
+    process.env.EMERGENCY_VAULT_ID,
+    process.env.MAINTAINER_VAULT_ID,
+  ].filter((id): id is string => Boolean(id && id.trim()));
+
   void startIndexer({
     rpcUrl: config.rpcUrl,
     networkPassphrase: config.networkPassphrase,
     contractId: config.contractId,
+    contractIds: [...new Set(cascadeIds)],
     pollIntervalMs,
     dbPool: config.dbPool,
+    maxQueue: Number(process.env.INDEXER_MAX_QUEUE) || 1000,
+    poolPressureThreshold: Number(process.env.POOL_PRESSURE_THRESHOLD) || 0.8,
   } as any).catch((err) => {
     if (!abort.signal.aborted) console.error('[bootstrap.indexer] daemon stopped', err)
   })

@@ -33,6 +33,11 @@ import {
   summarizeFootprint,
 } from "./footprint";
 import { createTxBatcher, SorobanBudgetExceededError } from "./txBatcher";
+import { simulateAssembleSignSubmit, SorobanTxError } from "./sorobanTx";
+import { executeGrantCascade as runGrantCascade } from "./grantCascade";
+import { requireCascadeContractIds } from "./env";
+import { pinActiveRpcUrl, clearPinnedRpcUrl, noteRpcFailover } from "./rpcHealth";
+import { applyRemoteFootprintEpoch } from "./footprint";
 import { estimateSorobanStorageBudget } from "../services/sorobanStorageBudget.js";
 import { verificationWindow } from "./ringBuffer";
 import { isEncryptedEnvelope } from "./crypto";
@@ -208,6 +213,9 @@ const RPC_POOL = parseEndpointList(
 initRpcHealth({
   endpoints: RPC_POOL,
   onChange: (url) => {
+    noteRpcFailover();
+    // Keep the module-level server in sync for reads, but in-flight writes
+    // use the URL pinned at the start of the attempt (see sendWrite).
     server = new rpc.Server(url, { timeout: RPC_TIMEOUT_MS });
   },
 });
@@ -1174,44 +1182,36 @@ function buildContractError(rawError, operation) {
 }
 
 async function sendWrite(rawTx, wallet, operation = "") {
-  // Simulation and submission are the two network round-trips congestion
-  // actually drops; signing is local (wallet), so it's left out of retry.
-  const sim = await withRetry(() => server.simulateTransaction(rawTx), {
-    label: `Simulating ${operation || "transaction"}`,
-  });
-  if (sim.error) {
-    throw buildContractError(sim.error, operation);
-  }
-  const preparedTx = rpc.assembleTransaction(rawTx, sim, NETWORK).build();
-  const signResult = await wallet.signTransaction(preparedTx.toXDR(), {
-    networkPassphrase: NETWORK,
-  });
-  const signedTxXdr = normalizeBase64(
-    typeof signResult === "string" ? signResult : signResult?.signedTxXdr,
-    "Signed Stellar transaction XDR",
-  );
-  const signedTx = new Transaction(signedTxXdr, NETWORK);
-  const response = await withRetry(() => server.sendTransaction(signedTx), {
-    label: `Submitting ${operation || "transaction"}`,
-  });
-
-  if (response.status === "ERROR") {
-    throw new Error(response.errorResult?.result?.code || "Transaction error");
-  }
-
-  const hash = response.hash;
-  for (let i = 0; i < 30; i++) {
-    const txResult = await server.getTransaction(hash);
-    if (txResult.status === "SUCCESS") {
-      return { hash, ...txResult };
+  // Pin one RPC URL for the whole simulate → restore → sign → submit attempt
+  // so health failover cannot submit a simulation produced on another node.
+  const pinnedUrl = pinActiveRpcUrl() || RPC_URL;
+  try {
+    try {
+      const health = await fetch("/health/ops", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null));
+      if (health?.footprint?.epoch != null) applyRemoteFootprintEpoch(health.footprint.epoch);
+    } catch {
+      // Health is advisory; TTL still bounds footprint cache lifetime.
     }
-    if (txResult.status === "FAILED") {
-      throw new Error("Transaction failed");
+    const submitted = await simulateAssembleSignSubmit(rawTx, {
+      rpcUrl: pinnedUrl,
+      networkPassphrase: NETWORK,
+      wallet,
+      sourceAddress: rawTx.source,
+      hop: operation || undefined,
+    });
+    return { hash: submitted.hash, ...(submitted.result as object) };
+  } catch (err) {
+    if (err instanceof SorobanTxError) {
+      const wrapped = buildContractError(err.message, operation);
+      wrapped.category = err.category;
+      wrapped.hop = err.hop;
+      wrapped.rpcUrl = err.rpcUrl;
+      throw wrapped;
     }
-    await new Promise((r) => setTimeout(r, 1000));
+    throw err;
+  } finally {
+    clearPinnedRpcUrl();
   }
-
-  throw new Error("Transaction timed out");
 }
 
 function guardNaN(val, label) {
@@ -2173,4 +2173,56 @@ export function configureDaoSecurityMultisig(admin, guardianAddresses, threshold
     scv(guardianAddresses, { type: "vec", elementType: "address" }),
     scv(Number(threshold), { type: "u32" }),
   ], wallet);
+}
+
+/**
+ * Execute the ISP-021 grant cascade for a DAO proposal.
+ * Success is reported only after chain confirmation; indexed history then
+ * advances the TreasuryPanel state machine.
+ */
+export async function executeGrantCascade(proposalId, options = {}) {
+  const {
+    wallet,
+    signer,
+    incidentId,
+    asset,
+    recipient,
+    amount,
+    publicInputs = new Uint8Array(),
+    proofBytes = new Uint8Array(),
+  } = options;
+  requireCascadeContractIds();
+  return runGrantCascade(proposalId, {
+    wallet,
+    signer,
+    incidentId,
+    asset,
+    recipient,
+    amount,
+    publicInputs,
+    proofBytes,
+  }, {
+    sendDaoCall,
+    encodeArgs: (params) => [
+      scv(params.signer, { type: "address" }),
+      scv(BigInt(params.proposalId), { type: "u64" }),
+      scv(Number(params.incidentId), { type: "u32" }),
+      scv(params.asset, { type: "address" }),
+      scv(params.recipient, { type: "address" }),
+      scv(BigInt(params.amount), { type: "i128" }),
+      scv(params.publicInputs, { type: "bytes" }),
+      scv(params.proofBytes, { type: "bytes" }),
+    ],
+    confirmIndexed: async (id) => {
+      try {
+        const base = import.meta.env?.VITE_SERVER_URL || "";
+        const res = await fetch(`${base}/api/history/cascade/${id}`, { cache: "no-store" });
+        if (!res.ok) return "executing";
+        const body = await res.json();
+        return body.status || "executing";
+      } catch {
+        return "executing";
+      }
+    },
+  });
 }

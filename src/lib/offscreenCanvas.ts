@@ -249,6 +249,8 @@ export function isOffscreenCanvasSupported(
   );
 }
 
+export { decideRenderTier, selectRenderTier, fallbackTier } from './renderTier';
+
 export interface OverlayRenderer {
   readonly mode: 'worker' | 'main-thread';
   setOverlays(overlays: MapOverlay[]): void;
@@ -297,7 +299,13 @@ export function createOverlayRenderer(
   opts: OverlayRendererOptions,
 ): OverlayRenderer {
   if (!opts.forceMainThread && isOffscreenCanvasSupported(canvas)) {
-    return createWorkerRenderer(canvas as CanvasLike, opts);
+    try {
+      return createWorkerRenderer(canvas as CanvasLike, opts);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      opts.onError?.(error);
+      return createMainThreadRenderer(canvas, opts);
+    }
   }
   return createMainThreadRenderer(canvas, opts);
 }
@@ -305,7 +313,16 @@ export function createOverlayRenderer(
 function createWorkerRenderer(canvas: CanvasLike, opts: OverlayRendererOptions): OverlayRenderer {
   // Size the backing store before handing over control; afterwards only the worker may resize it.
   applyBackingStore(canvas, opts);
-  const offscreen = canvas.transferControlToOffscreen();
+  let offscreen: OffscreenCanvas;
+  try {
+    offscreen = canvas.transferControlToOffscreen();
+  } catch (err) {
+    const error = err instanceof Error ? err : new Error(String(err));
+    if (error.name === 'DataCloneError' || /transfer/i.test(error.message)) {
+      throw error;
+    }
+    throw error;
+  }
   const worker = (opts.createWorker ?? defaultWorker)();
 
   worker.onmessage = (event: MessageEvent) => {

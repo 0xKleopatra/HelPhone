@@ -286,4 +286,45 @@ router.get('/stats', async (req: Request, res: Response) => {
   }
 });
 
+function cascadeStatusFromEvents(events: Array<{ eventType?: string; topics?: string[]; type?: string }>) {
+  const names = events.map((e) => String(e.eventType || e.type || e.topics?.[0] || '').toLowerCase());
+  const has = (needle: string) => names.some((n) => n.includes(needle));
+  if (has('maintainer') && (has('payout') || has('fee') || has('disburse'))) return 'fee-settled';
+  if (has('incident_payout')) return 'disbursed';
+  if (has('dao_grant_released')) return 'released';
+  if (has('grant_cascade')) return 'executing';
+  return 'proposed';
+}
+
+router.get('/cascade/:proposalId', async (req: Request, res: Response) => {
+  const proposalId = String(req.params.proposalId || '');
+  const conn = await getHistoryConn(REPLICA_LAG_BUDGET_MS);
+  try {
+    if (conn.isStale) return staleResponse(res, conn);
+    let events: Array<Record<string, unknown>> = eventHistoryStore.filter((ev) =>
+      JSON.stringify(ev).includes(proposalId),
+    );
+    if (conn.client && typeof conn.client.query === 'function') {
+      const result = await conn.client.query(
+        `SELECT ledger_seq, tx_hash, event_index, contract_id, event_type, topics, data
+         FROM event_index
+         WHERE data::text LIKE $1
+         ORDER BY ledger_seq ASC, event_index ASC
+         LIMIT 200`,
+        [`%${proposalId}%`],
+      );
+      if (Array.isArray(result?.rows) && result.rows.length > 0) {
+        events = parseMultiContractEvents(result.rows as Array<Record<string, unknown>>);
+      }
+    }
+    const status = cascadeStatusFromEvents(events as Array<{ eventType?: string; topics?: string[] }>);
+    res.json({ proposalId, status, events, confirmed: status === 'disbursed' || status === 'fee-settled' });
+  } catch (error) {
+    console.error('[History] cascade lookup failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  } finally {
+    conn.client?.release?.();
+  }
+});
+
 export default router;

@@ -18,6 +18,7 @@ import {
   getSustainabilityStats,
   getZonePrivacyPolicy,
   validateAegisZone,
+  executeGrantCascade,
 } from "../lib/contract";
 import { buildCampaignZone } from "../lib/privacy";
 import {
@@ -361,6 +362,14 @@ export default function VaultDashboard() {
   const [treasuryLoading, setTreasuryLoading] = useState(true);
   const [stateCostSummary, setStateCostSummary] = useState(null);
   const [zonePrivacy, setZonePrivacy] = useState(null);
+  const [cascadeProposalId, setCascadeProposalId] = useState("");
+  const [cascadeIncidentId, setCascadeIncidentId] = useState("");
+  const [cascadeAsset, setCascadeAsset] = useState("");
+  const [cascadeRecipient, setCascadeRecipient] = useState("");
+  const [cascadeAmount, setCascadeAmount] = useState("");
+  const [cascadeTxState, setCascadeTxState] = useState("idle");
+  const [cascadeError, setCascadeError] = useState(null);
+  const [opsSnapshot, setOpsSnapshot] = useState(null);
 
   // Real-time multi-asset treasury reserves (#541): refresh every 15s.
   useEffect(() => {
@@ -376,6 +385,26 @@ export default function VaultDashboard() {
     }
     refresh();
     const timer = setInterval(refresh, 15_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function refreshOps() {
+      try {
+        const res = await fetch("/health/ops", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled) setOpsSnapshot(data);
+      } catch {
+        // Ops metrics are advisory for the treasury panel.
+      }
+    }
+    refreshOps();
+    const timer = setInterval(refreshOps, 15_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -903,7 +932,55 @@ export default function VaultDashboard() {
             </p>
           </div>
         )}
-        <TreasuryPanel rows={treasury} loading={treasuryLoading} stateCostSummary={stateCostSummary} />
+        <form
+          aria-label="Execute grant cascade"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (!walletAddress) {
+              setCascadeError({ message: "Connect your wallet first." });
+              setCascadeTxState("failed");
+              return;
+            }
+            setCascadeTxState("pending");
+            setCascadeError(null);
+            try {
+              const result = await executeGrantCascade(cascadeProposalId, {
+                wallet: StellarWalletsKit,
+                signer: walletAddress,
+                incidentId: Number(cascadeIncidentId),
+                asset: cascadeAsset.trim(),
+                recipient: cascadeRecipient.trim(),
+                amount: cascadeAmount.trim(),
+              });
+              setCascadeTxState(result.confirmed ? "success" : "submitted");
+            } catch (err) {
+              setCascadeTxState("failed");
+              setCascadeError(err);
+            }
+          }}
+          style={{ ...cardStyle, marginBottom: "12px" }}
+        >
+          <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Grant cascade</h2>
+          <input aria-label="Proposal id" placeholder="Proposal id" value={cascadeProposalId} onChange={(e) => setCascadeProposalId(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <input aria-label="Incident id" placeholder="Incident id" value={cascadeIncidentId} onChange={(e) => setCascadeIncidentId(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <input aria-label="Asset contract" placeholder="Asset contract (C…)" value={cascadeAsset} onChange={(e) => setCascadeAsset(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <input aria-label="Recipient" placeholder="Recipient (G…)" value={cascadeRecipient} onChange={(e) => setCascadeRecipient(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <input aria-label="Amount" placeholder="Amount (stroops)" value={cascadeAmount} onChange={(e) => setCascadeAmount(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <button type="submit" disabled={cascadeTxState === "pending"}>
+            {cascadeTxState === "pending" ? "Executing…" : "Execute cascade"}
+          </button>
+        </form>
+        <TreasuryPanel
+          rows={treasury}
+          loading={treasuryLoading}
+          stateCostSummary={stateCostSummary}
+          cascade={cascadeProposalId ? {
+            proposalId: cascadeProposalId,
+            txState: cascadeTxState,
+            error: cascadeError,
+          } : null}
+          ops={opsSnapshot}
+        />
         <OracleQuoteForm getQuote={getOracleQuote} />
       </div>
     </div>
