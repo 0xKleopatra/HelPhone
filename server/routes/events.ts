@@ -1,4 +1,6 @@
 import { Router, raw } from 'express'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { getDomainStore, type DomainStore } from '../lib/domainStore.ts'
 import { TELEMETRY_BUDGETS, verifyIngest } from '../telemetry.js'
 
@@ -10,7 +12,31 @@ import { TELEMETRY_BUDGETS, verifyIngest } from '../telemetry.js'
  *   GraphQL: { edges { node cursor }, pageInfo { hasNextPage endCursor } }
  * Both cursors are opaque event cursors from the same store query.
  */
-export function createEventsRouter(options: { store?: DomainStore } = {}): Router {
+/** Half-width of an incident's map zone in degrees (~2 km at mid latitudes). */
+export const INCIDENT_ZONE_HALF_SPAN_DEG = 0.02
+
+function readRoadNetworkManifest(file: string): { version: number; file: string; updatedAt: string | null } | null {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown; file?: unknown; updatedAt?: unknown }
+    if (typeof parsed.version !== 'number' || typeof parsed.file !== 'string') return null
+    return { version: parsed.version, file: parsed.file, updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null }
+  } catch {
+    return null
+  }
+}
+
+export function incidentZone(incident: { id: string; version: number; location: { lat: number; lng: number }; createdAt: string }) {
+  const { lat, lng } = incident.location
+  const d = INCIDENT_ZONE_HALF_SPAN_DEG
+  return {
+    id: incident.id,
+    bbox: [Math.max(-180, lng - d), Math.max(-90, lat - d), Math.min(180, lng + d), Math.min(90, lat + d)],
+    version: incident.version,
+    updatedAt: incident.createdAt,
+  }
+}
+
+export function createEventsRouter(options: { store?: DomainStore; roadNetworkManifestPath?: string } = {}): Router {
   const store = options.store ?? getDomainStore()
   const router = Router()
 
@@ -27,6 +53,22 @@ export function createEventsRouter(options: { store?: DomainStore } = {}): Route
       events: page.items,
       nextCursor: page.nextCursor,
       hasNextPage: page.hasNextPage,
+    })
+  })
+
+  // ISP-019 (#688): disaster-update source for offline maps. Clients hand this
+  // to the service worker (DISASTER_UPDATE), which pins and refreshes tiles in
+  // each active incident zone and moves to the newest road-network version.
+  router.get('/map-freshness', (_req, res) => {
+    const manifestPath = options.roadNetworkManifestPath ?? path.resolve(process.cwd(), 'public/data/road-network.manifest.json')
+    const zones = store
+      .listActiveIncidents()
+      .filter((incident) => Number.isFinite(incident.location?.lat) && Number.isFinite(incident.location?.lng))
+      .map(incidentZone)
+    res.set('Cache-Control', 'no-store').json({
+      roadNetwork: readRoadNetworkManifest(manifestPath),
+      zones,
+      generatedAt: new Date().toISOString(),
     })
   })
 

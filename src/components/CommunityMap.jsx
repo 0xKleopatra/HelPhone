@@ -5,6 +5,12 @@ import { CrossRouteResourceManager, MapboxGLResourceManager } from "../lib/memor
 import { DEFAULT_LONG_TASK_THRESHOLDS, LongTaskMonitor } from "../lib/mainThreadOptimization.ts";
 import ClusteredMapLayer from "./ClusteredMapLayer.jsx";
 import { useReducedMotion } from "../hooks/useReducedMotion.js";
+import {
+  describeMapFreshness,
+  requestIncidentRefresh,
+  requestMapFreshness,
+  syncDisasterUpdates,
+} from "../lib/mapFreshnessClient.js";
 
 const MAP_WIDTH = 1140;
 const MAP_HEIGHT = 540;
@@ -65,6 +71,9 @@ export default function CommunityMap({
   const viewportOwnerRef = useRef(viewState);
   const [mapStatus, setMapStatus] = useState("operational"); // 'operational' | 'updating' | 'anomaly'
   const [statusMessage, setStatusMessage] = useState(null);
+  // ISP-019 (#688): per-layer age of the offline map, from the service worker.
+  const [freshness, setFreshness] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
   const hasOverlay = overlays !== undefined;
   // Gate all SVG/SMIL/canvas animations when reduced motion is preferred (#1102).
   const reduced = useReducedMotion();
@@ -139,12 +148,25 @@ export default function CommunityMap({
       } else if (data.type === "TILE_ANOMALY") {
         setMapStatus("anomaly");
         setStatusMessage(`Tile integrity anomaly detected (${data.payload?.reason || "rejected"}).`);
+      } else if (data.type === "MAP_FRESHNESS") {
+        setFreshness(describeMapFreshness(data.snapshot));
+      } else if (data.type === "INCIDENT_AREA_REFRESHED" || data.type === "INCIDENT_AREA_REFRESH_FAILED") {
+        setRefreshing(false);
       }
     };
     navigator.serviceWorker.addEventListener("message", handleSwMessage);
     mapboxMgr.registerEventListener("message", handleSwMessage, navigator.serviceWorker);
+    requestMapFreshness();
+    void syncDisasterUpdates().catch(() => undefined);
     return () => navigator.serviceWorker.removeEventListener("message", handleSwMessage);
   }, []);
+
+  const handleRefreshIncidentArea = () => {
+    const ids = freshness?.zoneIds ?? [];
+    if (!ids.length) return;
+    setRefreshing(true);
+    ids.forEach((id) => requestIncidentRefresh(id));
+  };
 
   const handlePurgeTiles = () => {
     if (typeof navigator !== "undefined" && navigator.serviceWorker?.controller) {
