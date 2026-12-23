@@ -128,3 +128,14 @@ i18nReady.then(render).catch(() => {
   // Translation load failed (e.g. offline) — render anyway with fallback keys.
   render();
 });
+
+// #605 / ISP-002: warm and verify the sharded aegis artifacts in the
+// background so the first prove only pays WASM compile, not network download.
+// Failure is non-fatal (e.g. assets absent in a bare test build).
+if (typeof window !== "undefined") {
+  window.setTimeout(() => {
+    import("./lib/zkDispatch.js")
+      .then(({ precompileZkAssets }) => precompileZkAssets({ baseUrl: "/zk-assets" }))
+      .catch(() => {});
+  }, 1500);
+}

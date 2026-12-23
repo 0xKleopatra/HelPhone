@@ -278,3 +278,13 @@ export function cacheMetricFamilies(): MetricFamily[] {
 export function resetCacheMetrics(): void {
   cacheCounters.clear()
 }
+
+/** Render the HTTP, indexer, duration, and route-cache metric families. */
+export function renderMetrics(): string {
+  return renderPrometheus([
+    httpRequestFamily(),
+    ...indexerBootstrapMetricFamilies(),
+    ...durationFamilies(),
+    ...cacheMetricFamilies(),
+  ])
+}

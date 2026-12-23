@@ -39,7 +39,7 @@ import { getRedis } from './lib/redis.js'
 import { startIndexerBootstrap, getIndexerBootstrapStatus } from './bootstrap/indexer.ts'
 import { getPool } from './db/connection.ts'
 
-const PORT = process.env.PORT || 3001
+installSourceResolution()
 
 export const { engine: chaosEngine, startup: chaosStartup } = mw.createChaos()
 export const deployManager = createDeployManager()

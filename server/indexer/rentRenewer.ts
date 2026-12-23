@@ -24,9 +24,11 @@ export interface RentRenewalPolicy {
 
 export class RentRenewer {
   private server: rpc.Server;
+  private networkPassphrase: string;
 
-  constructor(rpcUrl: string, private networkPassphrase: string = Networks.TESTNET) {
+  constructor(rpcUrl: string, networkPassphrase: string = Networks.TESTNET) {
     this.server = new rpc.Server(rpcUrl);
+    this.networkPassphrase = networkPassphrase;
   }
 
   async checkTtl(contractId: string): Promise<number> {

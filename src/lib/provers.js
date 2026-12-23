@@ -38,12 +38,12 @@
 export class ProofGenerator {
   /** @returns {string} stable identifier, e.g. `'server'` / `'browser'` */
   get name() {
-    throw new Error('ProofGenerator.name is abstract')
+    throw new Error("ProofGenerator.name is abstract");
   }
 
   /** @returns {boolean} */
   isAvailable() {
-    throw new Error('ProofGenerator.isAvailable() is abstract')
+    throw new Error("ProofGenerator.isAvailable() is abstract");
   }
 
   /**
@@ -51,7 +51,7 @@ export class ProofGenerator {
    * @returns {Promise<ProofResult>}
    */
   async generate(_opts) {
-    throw new Error('ProofGenerator.generate() is abstract')
+    throw new Error("ProofGenerator.generate() is abstract");
   }
 }
 
@@ -68,21 +68,21 @@ export class ServerProver extends ProofGenerator {
    *   `request` is `zk.js`'s `_requestServerProof` (health check included).
    */
   constructor({ proverUrl, request }) {
-    super()
-    this.proverUrl = proverUrl
-    this._request = request
+    super();
+    this.proverUrl = proverUrl;
+    this._request = request;
   }
 
   get name() {
-    return 'server'
+    return "server";
   }
 
   isAvailable() {
-    return Boolean(this.proverUrl)
+    return Boolean(this.proverUrl);
   }
 
   generate(opts) {
-    return this._request({ ...opts, proverUrl: this.proverUrl })
+    return this._request({ ...opts, proverUrl: this.proverUrl });
   }
 }
 
@@ -102,21 +102,47 @@ export class BrowserProver extends ProofGenerator {
    *   `run` is `zk.js`'s lock-wrapped browser proof runner.
    */
   constructor({ allowed, run }) {
-    super()
-    this._allowed = Boolean(allowed)
-    this._run = run
+    super();
+    this._allowed = Boolean(allowed);
+    this._run = run;
   }
 
   get name() {
-    return 'browser'
+    return "browser";
   }
 
   isAvailable() {
-    return this._allowed
+    return this._allowed;
   }
 
   generate(opts) {
-    return this._run(opts)
+    return this._run(opts);
+  }
+}
+
+/**
+ * Sub-30 s dispatcher fast path: proves tiny inner credentials on-device,
+ * verifies them with a cached keccak VK, and emits a bundle whose SHA-256
+ * commitment is anchored on-chain. Native/background aggregation happens
+ * after dispatch and is never awaited here.
+ */
+export class FastPathProver extends ProofGenerator {
+  constructor({ allowed, run }) {
+    super();
+    this._allowed = Boolean(allowed);
+    this._run = run;
+  }
+
+  get name() {
+    return "fast-path";
+  }
+
+  isAvailable() {
+    return this._allowed && typeof this._run === "function";
+  }
+
+  generate(opts) {
+    return this._run(opts);
   }
 }
 
@@ -139,13 +165,20 @@ export function selectProvers({
   allowBrowserFallback,
   requestServerProof,
   runBrowserProof,
+  allowFastPath = false,
+  runFastPathProof = null,
 }) {
-  const provers = []
+  const provers = [];
   if (proverUrl) {
-    provers.push(new ServerProver({ proverUrl, request: requestServerProof }))
+    provers.push(new ServerProver({ proverUrl, request: requestServerProof }));
+  }
+  if (allowFastPath && typeof runFastPathProof === "function") {
+    provers.push(
+      new FastPathProver({ allowed: allowFastPath, run: runFastPathProof }),
+    );
   }
   provers.push(
     new BrowserProver({ allowed: allowBrowserFallback, run: runBrowserProof }),
-  )
-  return provers
+  );
+  return provers;
 }

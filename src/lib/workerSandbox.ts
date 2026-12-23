@@ -106,12 +106,20 @@ export const genericWorkerMessageSchema = z.unknown().superRefine((value, ctx) =
   walk(value, 0, []);
 });
 
-/** Parent → zk-worker: prove / warmProver / isProverReady / initHumanity. */
+/** Parent → zk-worker: standard prover and dispatch fast-path actions. */
 export const zkWorkerInboundSchema = z
   .strictObject({
     id: messageIdSchema,
     type: z.literal("prove").optional(),
-    action: z.enum(["prove", "warmProver", "isProverReady", "initHumanity"]).optional(),
+    action: z.enum([
+      "prove",
+      "warmProver",
+      "isProverReady",
+      "initHumanity",
+      "warmFastPath",
+      "proveFastPath",
+      "configure",
+    ]).optional(),
     inputs: z.record(z.unknown()).optional(),
     payload: z.unknown().optional(),
   })
@@ -164,12 +172,16 @@ export const zkWorkerOutboundSchema = z.union([
       "warmProverComplete",
       "initHumanityComplete",
       "isProverReadyResult",
+      "warmFastPathComplete",
+      "fastPathComplete",
+      "configureComplete",
       "error",
     ]),
     message: logText.optional(),
     error: z.string().max(8192).optional(),
     success: z.boolean().optional(),
     ready: z.boolean().optional(),
+    result: z.unknown().optional(),
   }),
 ]);
 

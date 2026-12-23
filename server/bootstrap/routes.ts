@@ -34,7 +34,9 @@ import { eventsRouter } from '../routes/events.ts'
 import { runtimeConfig, runtimeAudit, reloadRuntimeConfig } from '../lib/runtimeConfig.js'
 import { toDispatchBoundsConfig } from '../../src/schemas/dispatch.ts'
 import { isProverReady, proveHandler } from './prover.ts'
-import { CONTRACT_ID, RPC_URL } from './indexer.ts'
+
+const CONTRACT_ID = process.env.INDEXER_CONTRACT_ID || ''
+const RPC_URL = process.env.SOROBAN_RPC_URL || process.env.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org'
 
 type DispatchRouters = ReturnType<typeof createDispatchRouters>
 

@@ -140,6 +140,20 @@ export default defineConfig(({ mode }) => ({
             },
           },
           {
+            urlPattern: /\/zk-assets\/aegis\.(chunk\d{4}|manifest\.json)$/i,
+            handler: "CacheFirst",
+            options: {
+              cacheName: "helphone-zk-assets-v1",
+              expiration: {
+                maxEntries: 32,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
             urlPattern: /.*\.(wasm|json)$/,
             handler: "CacheFirst",
             options: {
@@ -266,7 +280,8 @@ export default defineConfig(({ mode }) => ({
       timeout: 5000,
     },
     proxy: {
-      "/zk": {
+      // Do not shadow the static PWA shards at /zk-assets/ (ISP-002).
+      "^/zk/(?:health|prove|aggregate(?:/[^/]+)?)$": {
         target: "http://127.0.0.1:3001",
         changeOrigin: true,
       },

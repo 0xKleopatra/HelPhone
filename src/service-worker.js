@@ -326,6 +326,22 @@ self.addEventListener("fetch", (event) => {
   if (
     request.method === "GET" &&
     url.origin === self.location.origin &&
+    /\/zk-assets\/aegis\.manifest\.json$/.test(url.pathname)
+  ) {
+    event.respondWith((async () => {
+      const cache = await caches.open("helphone-zk-assets-v1");
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (response.ok) await safeCachePut(cache, request, response.clone(), "critical");
+      return response;
+    })());
+    return;
+  }
+
+  if (
+    request.method === "GET" &&
+    url.origin === self.location.origin &&
     /\/zk-assets\/aegis\.chunk\d{4}$/.test(url.pathname)
   ) {
     event.respondWith((async () => {

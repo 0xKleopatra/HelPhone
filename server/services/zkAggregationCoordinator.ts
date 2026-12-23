@@ -76,12 +76,17 @@ export interface AggregationResult {
 }
 
 export class AggregationError extends Error {
+  public readonly code: string
+  public readonly httpStatus: number
+
   constructor(
     message: string,
-    public readonly code: string,
-    public readonly httpStatus: number = 400,
+    code: string,
+    httpStatus: number = 400,
   ) {
     super(message);
+    this.code = code;
+    this.httpStatus = httpStatus;
     this.name = "AggregationError";
   }
 }
