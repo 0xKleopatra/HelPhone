@@ -90,6 +90,11 @@ See `docs/onboarding-ladder.md` for the curriculum.
 
 ## Production readiness
 
+- [x] ISP-020–023 local implementation: map fallback chain, grant cascade helpers, RPC ledger pinning, indexer backpressure (verification still pending)
+- [ ] Deploy `aegis_vault`, `emergency_vault`, `helphone_dao`, and `maintainer_vault` to testnet and set the four cascade contract IDs
+- [ ] Execute the ISP-021 cascade on testnet with real wallet signatures and indexer reconciliation
+- [ ] Run the low-end Android / BrowserStack map matrix (`docs/device-lab-android.md`)
+- [ ] Run the indexer load harness at 500 events/s for 30 minutes on provisioned Postgres/Redis
 - [ ] Deploy `aegis_vault` to testnet/mainnet and set `VITE_AEGIS_VAULT_ID`
 - [x] Decide whether `helphone-contract` should be deployed separately or bundled per environment — see ADR-023
 - [ ] Add a real indexer for Soroban events if long-term audit/search is needed

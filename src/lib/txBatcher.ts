@@ -30,6 +30,15 @@ import {
   Networks,
 } from "@stellar/stellar-sdk";
 import { estimateSorobanStorageBudget } from "../services/sorobanStorageBudget.js";
+import {
+  estimateDynamicFee,
+  pinRpcAttempt,
+  MAX_LEDGER_STALENESS,
+  jitteredBackoffMs,
+  classifySorobanFailure,
+  isRetryableCategory,
+} from "./sorobanTx";
+import { pinActiveRpcUrl } from "./rpcHealth";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -196,7 +205,9 @@ export class TxBatcher {
   }
 
   private async flushChunk(chunk: BatchEntry[]): Promise<FlushResult> {
-    const rpcServer = new rpc.Server(this._rpcUrl, { allowHttp: false });
+    const pinnedUrl = pinActiveRpcUrl() || this._rpcUrl;
+    const pinned = pinRpcAttempt(pinnedUrl);
+    const rpcServer = pinned.server;
     const estimatedFee = this._maxFeeBudget !== null || this._estimateEntries
       ? estimateSorobanStorageBudget(
           (this._estimateEntries ? this._estimateEntries(chunk) : chunk.map((entry) => ({
@@ -241,8 +252,14 @@ export class TxBatcher {
       const errMsg = (sim as any).error;
       throw new Error(`TxBatcher simulation failed: ${errMsg}`);
     }
+    const simulationLedger = (sim as any).latestLedger ?? null;
+    const fee = estimateDynamicFee({
+      minResourceFee: (sim as any).minResourceFee,
+      inclusionFee: rawTx.fee,
+    });
 
     const preparedTx = rpc.assembleTransaction(rawTx, sim as any, this._network).build();
+    void fee;
 
     // ── Sign ───────────────────────────────────────────────────────────────
     const walletAny = this._wallet as any;
@@ -259,6 +276,12 @@ export class TxBatcher {
 
     // ── Submit ─────────────────────────────────────────────────────────────
     const signedTx = new Transaction(signedXdr, this._network);
+    const latest = await rpcServer.getLatestLedger();
+    if (simulationLedger != null && latest.sequence - simulationLedger > MAX_LEDGER_STALENESS) {
+      throw new Error(
+        `TxBatcher simulation ledger ${simulationLedger} is stale versus ${latest.sequence}`,
+      );
+    }
     const sendResp = await rpcServer.sendTransaction(signedTx);
     if ((sendResp as any).status === "ERROR") {
       throw new Error(

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createOverlayRenderer } from "../lib/offscreenCanvas.ts";
+import { decideRenderTier } from "../lib/renderTier.ts";
 import { CrossRouteResourceManager, MapboxGLResourceManager } from "../lib/memoryLeakFixes.ts";
 import { DEFAULT_LONG_TASK_THRESHOLDS, LongTaskMonitor } from "../lib/mainThreadOptimization.ts";
 import ClusteredMapLayer from "./ClusteredMapLayer.jsx";
@@ -64,6 +65,10 @@ export default function CommunityMap({
   // remount a fresh one in main-thread mode if the worker dies.
   const [mountKey, setMountKey] = useState(0);
   const [forceMain, setForceMain] = useState(false);
+  const [renderTier, setRenderTier] = useState("canvas2d");
+  const [degradedMap, setDegradedMap] = useState(false);
+  const [tierReady, setTierReady] = useState(false);
+  const viewportOwnerRef = useRef(viewState);
   const [mapStatus, setMapStatus] = useState("operational"); // 'operational' | 'updating' | 'anomaly'
   const [statusMessage, setStatusMessage] = useState(null);
   // ISP-019 (#688): per-layer age of the offline map, from the service worker.
@@ -72,6 +77,33 @@ export default function CommunityMap({
   const hasOverlay = overlays !== undefined;
   // Gate all SVG/SMIL/canvas animations when reduced motion is preferred (#1102).
   const reduced = useReducedMotion();
+
+  useEffect(() => {
+    if (!mapInstance || typeof mapInstance.getCanvas !== "function") return undefined;
+    const canvas = mapInstance.getCanvas();
+    const onLost = (event) => {
+      event?.preventDefault?.();
+      setDegradedMap(true);
+      setMapStatus("updating");
+      setStatusMessage("Map graphics context lost. Restoring the base map before overlay pins.");
+    };
+    const onRestored = () => {
+      try {
+        mapInstance.resize?.();
+        mapInstance.triggerRepaint?.();
+      } catch {
+        // Base map restore is best-effort; viewport stays owned by CommunityMap.
+      }
+      setMapStatus("operational");
+      setStatusMessage(null);
+    };
+    canvas?.addEventListener?.("webglcontextlost", onLost);
+    canvas?.addEventListener?.("webglcontextrestored", onRestored);
+    return () => {
+      canvas?.removeEventListener?.("webglcontextlost", onLost);
+      canvas?.removeEventListener?.("webglcontextrestored", onRestored);
+    };
+  }, [mapInstance]);
 
   useEffect(() => {
     const mapboxMgr = getMapboxManager();
@@ -145,8 +177,40 @@ export default function CommunityMap({
   };
 
   useEffect(() => {
+    viewportOwnerRef.current = viewState;
+  }, [viewState]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    decideRenderTier({
+      canvas: canvasRef.current,
+      mapboxOwnsWebGl: Boolean(mapInstance),
+      forceWebGpuFailure: params?.get("forceWebGpuFailure") === "1",
+      forceTransferFailure: params?.get("forceTransferFailure") === "1",
+      forceWorkerFailure: params?.get("forceWorkerFailure") === "1",
+    }).then((decision) => {
+      if (cancelled) return;
+      setRenderTier(decision.tier);
+      setDegradedMap(decision.degraded || decision.tier === "canvas2d");
+      if (decision.tier === "canvas2d") setForceMain(true);
+      setTierReady(true);
+    }).catch(() => {
+      if (!cancelled) {
+        setRenderTier("canvas2d");
+        setDegradedMap(true);
+        setForceMain(true);
+        setTierReady(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mapInstance]);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
-    if (!hasOverlay || !canvas) return undefined;
+    if (!tierReady || !hasOverlay || !canvas) return undefined;
     const mapboxMgr = getMapboxManager();
     let renderer = rendererRef.current;
     if (rendererCanvasRef.current !== canvas) {
@@ -165,6 +229,8 @@ export default function CommunityMap({
           onStats: (s) => statsRef.current?.(s),
           onError: () => {
             setForceMain(true);
+            setDegradedMap(true);
+            setRenderTier("canvas2d");
             setMountKey((k) => k + 1);
           },
         });
@@ -190,7 +256,7 @@ export default function CommunityMap({
         }
       });
     };
-  }, [hasOverlay, mountKey, forceMain]);
+  }, [hasOverlay, mountKey, forceMain, tierReady]);
 
   useEffect(() => {
     rendererRef.current?.setOverlays(overlays ?? []);
@@ -399,50 +465,24 @@ export default function CommunityMap({
         }}
       />
     )}
-    {freshness && (
+    {degradedMap && (
       <div
-        data-testid="map-freshness"
-        role={freshness.warning ? "alert" : "status"}
+        role="status"
+        data-testid="map-degraded-mode"
+        data-render-tier={renderTier}
         style={{
           position: "absolute",
           bottom: 10,
           left: 10,
-          right: 10,
-          background: freshness.warning ? "rgba(255, 122, 107, 0.95)" : "rgba(35, 75, 78, 0.85)",
-          color: freshness.warning ? "#234B4E" : "#ECE0CC",
-          padding: "4px 10px",
+          background: "rgba(35, 75, 78, 0.88)",
+          color: "#ECE0CC",
+          padding: "4px 8px",
           borderRadius: 4,
           fontSize: 11,
-          fontFamily: "monospace",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 8,
-          zIndex: 10,
+          zIndex: 9,
         }}
       >
-        <span>
-          {freshness.label}
-          {freshness.warning ? ` — ${freshness.warning}` : ""}
-        </span>
-        {freshness.zoneIds.length > 0 && (
-          <button
-            type="button"
-            onClick={handleRefreshIncidentArea}
-            disabled={refreshing}
-            style={{
-              background: "#234B4E",
-              border: "none",
-              color: "#ECE0CC",
-              padding: "2px 8px",
-              borderRadius: 3,
-              cursor: refreshing ? "wait" : "pointer",
-              fontSize: 11,
-            }}
-          >
-            {refreshing ? "Refreshing…" : "Refresh incident area"}
-          </button>
-        )}
+        Simplified map mode ({renderTier})
       </div>
     )}
     {statusMessage && (

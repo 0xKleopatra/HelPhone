@@ -26,10 +26,26 @@ export const serverEnvSchema = z.object({
   VAPID_PRIVATE_KEY: z.string().optional(),
   STELLAR_RPC_URL: z.string().url().optional(),
   STELLAR_RPC_FALLBACK_URLS: z.string().optional(),
+  HELPHONE_DAO_CONTRACT_ID: z.string().regex(/^C[A-Z2-7]{55}$/).optional(),
+  AEGIS_VAULT_ID: z.string().regex(/^C[A-Z2-7]{55}$/).optional(),
+  EMERGENCY_VAULT_ID: z.string().regex(/^C[A-Z2-7]{55}$/).optional(),
+  MAINTAINER_VAULT_ID: z.string().regex(/^C[A-Z2-7]{55}$/).optional(),
+  INDEXER_MAX_QUEUE: z.coerce.number().int().positive().max(100_000).default(1000),
+  POOL_PRESSURE_THRESHOLD: z.coerce.number().min(0.1).max(0.99).default(0.8),
+  INDEXER_RENEWER_SINGLE_INSTANCE: z.enum(['true', 'false']).optional(),
+  RENT_RENEWAL_BUDGET: z.coerce.number().int().positive().max(100).optional(),
+  TX_MAX_LEDGER_STALENESS: z.coerce.number().int().positive().max(16).default(2),
 }).superRefine((env, ctx) => {
   if (env.NODE_ENV !== 'production') return;
   for (const key of ['SESSION_SECRET', 'METRICS_BEARER_TOKEN', 'WHITELIST_ADMIN_TOKEN'] as const) {
     if (!env[key]) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'required in production' });
+  }
+  const cascadeKeys = ['HELPHONE_DAO_CONTRACT_ID', 'AEGIS_VAULT_ID', 'EMERGENCY_VAULT_ID', 'MAINTAINER_VAULT_ID'] as const;
+  const present = cascadeKeys.filter((key) => Boolean(env[key]));
+  if (present.length > 0 && present.length < cascadeKeys.length) {
+    for (const key of cascadeKeys) {
+      if (!env[key]) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'required when any cascade contract ID is set' });
+    }
   }
 });
 

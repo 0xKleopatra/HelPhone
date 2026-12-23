@@ -86,6 +86,7 @@ import {
   createOverlayRenderer,
 } from "../lib/offscreenCanvas.ts";
 import { useClusterer } from "../hooks/useClusterer.js";
+import { decideRenderTier } from "../lib/renderTier.ts";
 // ADR-008 clustering layer (kept alongside upstream's overlay pipeline).
 import ClusteredMapLayer from "../components/ClusteredMapLayer.jsx";
 import { useFeatureFlag } from "../lib/featureFlags.js";
@@ -1632,6 +1633,9 @@ export default function Help() {
   const [mapViewport, setMapViewport] = useState(DEFAULT_VIEWPORT_TRANSFORM);
   const [overlayMountKey, setOverlayMountKey] = useState(0);
   const [overlayForceMain, setOverlayForceMain] = useState(false);
+  const [helpRenderTier, setHelpRenderTier] = useState("canvas2d");
+  const [helpMapDegraded, setHelpMapDegraded] = useState(false);
+  const [helpTierReady, setHelpTierReady] = useState(false);
   const overlayCanvasRef = useRef(null);
   const overlayRendererRef = useRef(null);
   const overlayRendererCanvasRef = useRef(null);
@@ -1684,8 +1688,36 @@ export default function Help() {
   const hasHelpOverlays = helpOverlays.length > 0;
 
   useEffect(() => {
+    let cancelled = false;
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    decideRenderTier({
+      canvas: overlayCanvasRef.current,
+      mapboxOwnsWebGl: true,
+      forceWebGpuFailure: params?.get("forceWebGpuFailure") === "1",
+      forceTransferFailure: params?.get("forceTransferFailure") === "1",
+      forceWorkerFailure: params?.get("forceWorkerFailure") === "1",
+    }).then((decision) => {
+      if (cancelled) return;
+      setHelpRenderTier(decision.tier);
+      setHelpMapDegraded(decision.degraded || decision.tier === "canvas2d");
+      if (decision.tier === "canvas2d") setOverlayForceMain(true);
+      setHelpTierReady(true);
+    }).catch(() => {
+      if (!cancelled) {
+        setHelpRenderTier("canvas2d");
+        setHelpMapDegraded(true);
+        setOverlayForceMain(true);
+        setHelpTierReady(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     const canvas = overlayCanvasRef.current;
-    if (!hasHelpOverlays || !canvas) return undefined;
+    if (!helpTierReady || !hasHelpOverlays || !canvas) return undefined;
     let renderer = overlayRendererRef.current;
     if (overlayRendererCanvasRef.current !== canvas) {
       if (renderer) renderer.destroy();
@@ -1719,12 +1751,12 @@ export default function Help() {
         overlayRendererCanvasRef.current = null;
       }
     };
-  }, [hasHelpOverlays, overlayMountKey, overlayForceMain]);
+  }, [hasHelpOverlays, overlayMountKey, overlayForceMain, helpTierReady]);
 
   useEffect(() => {
     overlayRendererRef.current?.setOverlays(helpOverlays);
     overlayRendererRef.current?.setViewport?.(mapViewport);
-  }, [helpOverlays, mapViewport, overlayMountKey, overlayForceMain]);
+  }, [helpOverlays, mapViewport, overlayMountKey, overlayForceMain, helpTierReady]);
 
   const [walletAddress, setWalletAddress] = useState("");
   const activeWalletAddress = walletAddress;
@@ -4617,6 +4649,27 @@ export default function Help() {
               pointerEvents: "none",
             }}
           />
+        )}
+
+        {helpMapDegraded && (
+          <div
+            role="status"
+            data-testid="map-degraded-mode"
+            data-render-tier={helpRenderTier}
+            style={{
+              position: "absolute",
+              bottom: 12,
+              left: 12,
+              background: "rgba(35, 75, 78, 0.88)",
+              color: "#ECE0CC",
+              padding: "4px 8px",
+              borderRadius: 4,
+              fontSize: 11,
+              zIndex: 9,
+            }}
+          >
+            Simplified map mode ({helpRenderTier})
+          </div>
         )}
 
         {mapClusteringEnabled && !isGetMode && openRequests.length > 0 && (
