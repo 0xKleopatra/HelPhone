@@ -2,7 +2,16 @@ import { ZeroDowntimeDeployManager } from '../lib/zeroDowntimeDeploy.js'
 import { startIndexer, getLastIndexedLedger } from '../indexer/daemon.ts'
 import { startBackfillScheduler, type BackfillFetcher } from '../indexer/backfill.ts'
 import { RentRenewer } from '../indexer/rentRenewer.ts'
-import { observeLink } from '../middleware/metrics.js'
+import { observeLink } from '../middleware/metrics.ts'
+
+export const RPC_URL =
+  process.env.SOROBAN_RPC_URL ||
+  process.env.VITE_STELLAR_TESTNET_RPC_URL ||
+  'https://soroban-testnet.stellar.org'
+export const CONTRACT_ID =
+  process.env.INDEXER_CONTRACT_ID ||
+  process.env.VITE_HELPHONE_CONTRACT_ID ||
+  'CDP5XZ7UYCGSQBYRDYM2OEAUQJULBZPULSQXK7LGNAJTRXRG3VHZLSHY'
 
 export interface IndexerBootstrapConfig {
   rpcUrl: string
@@ -85,12 +94,23 @@ export async function startIndexerBootstrap(config: IndexerBootstrapConfig): Pro
   stopFns.push(() => abort.abort())
 
   // Indexer daemon (leader-only). Runs until aborted.
+  const cascadeIds = [
+    config.contractId,
+    process.env.HELPHONE_DAO_CONTRACT_ID,
+    process.env.AEGIS_VAULT_ID,
+    process.env.EMERGENCY_VAULT_ID,
+    process.env.MAINTAINER_VAULT_ID,
+  ].filter((id): id is string => Boolean(id && id.trim()));
+
   void startIndexer({
     rpcUrl: config.rpcUrl,
     networkPassphrase: config.networkPassphrase,
     contractId: config.contractId,
+    contractIds: [...new Set(cascadeIds)],
     pollIntervalMs,
     dbPool: config.dbPool,
+    maxQueue: Number(process.env.INDEXER_MAX_QUEUE) || 1000,
+    poolPressureThreshold: Number(process.env.POOL_PRESSURE_THRESHOLD) || 0.8,
   } as any).catch((err) => {
     if (!abort.signal.aborted) console.error('[bootstrap.indexer] daemon stopped', err)
   })
@@ -143,7 +163,9 @@ export async function startIndexerBootstrap(config: IndexerBootstrapConfig): Pro
     await stopIndexerBootstrap(manager, lockClient)
   }
   process.once('SIGTERM', onSigterm)
-  stopFns.push(() => process.off('SIGTERM', onSigterm))
+  stopFns.push(() => {
+    process.off('SIGTERM', onSigterm)
+  })
 
   return getIndexerBootstrapStatus()
 }

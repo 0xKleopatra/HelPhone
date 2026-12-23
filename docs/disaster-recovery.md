@@ -295,6 +295,14 @@ gate and rollback procedure. Rehearsal results are appended below.
 | `pool-exhaustion` | 90 s (`POOL_EXHAUSTION_MAX_SECONDS`) | `idle_connections_recovered_and_healthcheck_200` |
 | `indexer-backfill` | 180 s (`INDEXER_BACKFILL_MAX_SECONDS`) | `cursor_parity_verified_and_zero_missing_ledgers` |
 
+### ISP-022 / ISP-023 recovery notes
+
+- RPC failover during a write: the in-flight attempt stays pinned to the simulation endpoint; a new attempt may select a healthy endpoint and must re-simulate.
+- Rent renewal: if Redis is down, renewal is deferred unless `INDEXER_RENEWER_SINGLE_INSTANCE=true` on a documented single-instance topology. Locks use `renewer:lock:<contract>` with a TTL and ownership token.
+- Missing partitions: startup validation reports the missing registry names; recreate registry rows and, if the parent table is partitioned, add the month range with `CREATE TABLE IF NOT EXISTS ... PARTITION OF`. Do not drop existing partitions.
+- Audit replay: restore `audit_stream_offsets` from backup or rewind to the last confirmed `(ledger, tx_hash, event_index)` and let idempotent sinks drop duplicates.
+- Exporter: resume from the last cursor; do not run a full-table export during the maintenance window.
+
 ```bash
 # Preview the drill plan
 CLONE_DATABASE_URL=postgres://localhost:5432/helphone_drill bash scripts/fire-drill.sh --scenario all --plan

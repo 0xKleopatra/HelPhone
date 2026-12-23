@@ -21,12 +21,12 @@ import {
   resolveGap,
   rewindClock,
   type ClockGap,
-} from './parser.js';
+} from './parser.ts';
 import {
   projectDispatchBatch,
   type DispatchLogOp,
   type QueryRunner,
-} from './exporter.js';
+} from './exporter.ts';
 
 export interface BackfillRequest {
   docId: string;

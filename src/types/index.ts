@@ -71,6 +71,9 @@ export interface LocationProof {
   publicInputsBytes: Uint8Array
   publicInputsPrefix: Uint8Array
   nullifier: string
+  dispatchUuid?: string
+  idempotencyKey?: string
+  recordIdempotencyKey?: string
   zone: ProofZone
   publicInputs?: unknown
 }
@@ -96,7 +99,7 @@ export interface ZkCheckpoint {
 }
 
 /** All possible status values for the ZK proof pipeline. */
-export type ZkStatus = 'idle' | 'proving' | 'proved' | 'recording' | 'recorded' | 'error'
+export type ZkStatus = 'idle' | 'proving' | 'proved' | 'recording' | 'submitted-pending' | 'recorded' | 'error'
 
 /** Shape of the zkReducer state. */
 export interface ZkState {

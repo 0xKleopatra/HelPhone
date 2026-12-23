@@ -4,6 +4,7 @@
 export type SorobanBindingFunction = {
   name: string;
   params: string[];
+  returnType: string;
 };
 
 export type SorobanContractBinding = {
@@ -24,13 +25,15 @@ export const sorobanBindings = [
         "params": [
           "admin",
           "asset"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "campaign_balance",
         "params": [
           "campaign_id"
-        ]
+        ],
+        "returnType": "i128"
       },
       {
         "name": "claim_aid",
@@ -38,13 +41,24 @@ export const sorobanBindings = [
           "recipient",
           "public_inputs",
           "proof_bytes"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
+      },
+      {
+        "name": "configure_cascade",
+        "params": [
+          "admin",
+          "dao_contract",
+          "emergency_vault"
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "daily_limit",
         "params": [
           "asset"
-        ]
+        ],
+        "returnType": "i128"
       },
       {
         "name": "fund_zone",
@@ -52,41 +66,90 @@ export const sorobanBindings = [
           "funder",
           "public_inputs_prefix",
           "amount"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "get_admin",
-        "params": []
+        "params": [],
+        "returnType": "Option<Address>"
+      },
+      {
+        "name": "get_dao_contract",
+        "params": [],
+        "returnType": "Option<Address>"
+      },
+      {
+        "name": "get_emergency_vault",
+        "params": [],
+        "returnType": "Option<Address>"
       },
       {
         "name": "is_claimed",
         "params": [
           "nullifier"
-        ]
+        ],
+        "returnType": "bool"
       },
       {
         "name": "min_box_dimension",
-        "params": []
+        "params": [],
+        "returnType": "u64"
       },
       {
         "name": "payout_amount",
-        "params": []
+        "params": [],
+        "returnType": "i128"
       },
       {
         "name": "privacy_params",
-        "params": []
+        "params": [],
+        "returnType": "PrivacyParams"
       },
       {
         "name": "rebalance_plan",
         "params": [
           "prices"
-        ]
+        ],
+        "returnType": "Result<Vec<i128>, VaultError>"
+      },
+      {
+        "name": "release_dao_grant",
+        "params": [
+          "dao",
+          "proposal_id",
+          "incident_id",
+          "asset",
+          "recipient",
+          "amount",
+          "public_inputs",
+          "proof_bytes"
+        ],
+        "returnType": "Result<i128, VaultError>"
       },
       {
         "name": "remaining_today",
         "params": [
           "asset"
-        ]
+        ],
+        "returnType": "i128"
+      },
+      {
+        "name": "revoke_credential",
+        "params": [
+          "admin",
+          "credential_hash"
+        ],
+        "returnType": "Result<(), VaultError>"
+      },
+      {
+        "name": "rotate_epoch_key",
+        "params": [
+          "admin",
+          "epoch",
+          "key_commitment"
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "set_daily_limit",
@@ -94,21 +157,24 @@ export const sorobanBindings = [
           "admin",
           "asset",
           "limit"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "set_payout_amount",
         "params": [
           "admin",
           "amount"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "set_privacy_params",
         "params": [
           "admin",
           "params"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "set_target_weights",
@@ -116,23 +182,35 @@ export const sorobanBindings = [
           "admin",
           "assets",
           "weights_bps"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "spent_today",
         "params": [
           "asset"
-        ]
+        ],
+        "returnType": "i128"
       },
       {
         "name": "target_weight",
         "params": [
           "asset"
-        ]
+        ],
+        "returnType": "u32"
+      },
+      {
+        "name": "transfer_admin",
+        "params": [
+          "current_admin",
+          "new_admin"
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "treasury_assets",
-        "params": []
+        "params": [],
+        "returnType": "Vec<Address>"
       },
       {
         "name": "treasury_deposit",
@@ -140,13 +218,15 @@ export const sorobanBindings = [
           "from",
           "asset",
           "amount"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "treasury_reserve",
         "params": [
           "asset"
-        ]
+        ],
+        "returnType": "i128"
       },
       {
         "name": "treasury_withdraw",
@@ -155,19 +235,31 @@ export const sorobanBindings = [
           "asset",
           "to",
           "amount"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "upgrade",
         "params": [
           "new_wasm_hash"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "validate_zone",
         "params": [
           "public_inputs_prefix"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
+      },
+      {
+        "name": "verify_credential_proof",
+        "params": [
+          "proof",
+          "credential_hash",
+          "epoch"
+        ],
+        "returnType": "Result<bool, VaultError>"
       }
     ]
   },
@@ -183,19 +275,43 @@ export const sorobanBindings = [
           "id",
           "stake",
           "sig"
-        ]
+        ],
+        "returnType": "void"
+      },
+      {
+        "name": "authorize_incident_payout",
+        "params": [
+          "caller",
+          "proposal_id",
+          "incident_id",
+          "asset",
+          "recipient",
+          "gross_amount"
+        ],
+        "returnType": "Result<PayoutReceipt, SpikeError>"
       },
       {
         "name": "bench_native",
         "params": [
           "n"
-        ]
+        ],
+        "returnType": "u32"
       },
       {
         "name": "bench_packed",
         "params": [
           "n"
-        ]
+        ],
+        "returnType": "u32"
+      },
+      {
+        "name": "configure_authority",
+        "params": [
+          "admin",
+          "aegis_vault",
+          "maintainer_vault"
+        ],
+        "returnType": "Result<(), SpikeError>"
       },
       {
         "name": "extend_incident",
@@ -203,14 +319,39 @@ export const sorobanBindings = [
           "id",
           "responders",
           "extend_to"
-        ]
+        ],
+        "returnType": "void"
       },
       {
         "name": "extend_responder",
         "params": [
           "responder",
           "extend_to"
-        ]
+        ],
+        "returnType": "void"
+      },
+      {
+        "name": "get_admin",
+        "params": [],
+        "returnType": "Option<Address>"
+      },
+      {
+        "name": "get_aegis_vault",
+        "params": [],
+        "returnType": "Option<Address>"
+      },
+      {
+        "name": "get_maintainer_vault",
+        "params": [],
+        "returnType": "Option<Address>"
+      },
+      {
+        "name": "get_payout_receipt",
+        "params": [
+          "proposal_id",
+          "incident_id"
+        ],
+        "returnType": "Option<PayoutReceipt>"
       },
       {
         "name": "open_incident",
@@ -219,13 +360,30 @@ export const sorobanBindings = [
           "severity",
           "lat",
           "lng"
-        ]
+        ],
+        "returnType": "void"
       },
       {
         "name": "summary",
         "params": [
           "id"
-        ]
+        ],
+        "returnType": "Summary"
+      },
+      {
+        "name": "transfer_admin",
+        "params": [
+          "current_admin",
+          "new_admin"
+        ],
+        "returnType": "Result<(), SpikeError>"
+      },
+      {
+        "name": "upgrade",
+        "params": [
+          "new_wasm_hash"
+        ],
+        "returnType": "Result<(), SpikeError>"
       }
     ]
   },
@@ -235,24 +393,52 @@ export const sorobanBindings = [
     "source": "contracts/helphone_dao/src/lib.rs",
     "functions": [
       {
+        "name": "apply_oracle_change",
+        "params": [
+          "change_id"
+        ],
+        "returnType": "Result<(), DaoError>"
+      },
+      {
+        "name": "apply_seed_proposal",
+        "params": [
+          "proposal_id",
+          "identity",
+          "domain",
+          "vault_root"
+        ],
+        "returnType": "Result<(), DaoError>"
+      },
+      {
         "name": "approve_cancellation",
         "params": [
           "guardian",
           "proposal_id"
-        ]
+        ],
+        "returnType": "Result<u32, DaoError>"
+      },
+      {
+        "name": "approve_oracle_change",
+        "params": [
+          "guardian",
+          "change_id"
+        ],
+        "returnType": "Result<u32, DaoError>"
       },
       {
         "name": "cancel_proposal",
         "params": [
           "canceller",
           "proposal_id"
-        ]
+        ],
+        "returnType": "Result<(), DaoError>"
       },
       {
         "name": "cancel_queued_proposal",
         "params": [
           "proposal_id"
-        ]
+        ],
+        "returnType": "Result<(), DaoError>"
       },
       {
         "name": "cast_vote",
@@ -260,7 +446,34 @@ export const sorobanBindings = [
           "voter",
           "proposal_id",
           "direction"
-        ]
+        ],
+        "returnType": "Result<(), DaoError>"
+      },
+      {
+        "name": "collect_sustainability_fee",
+        "params": [
+          "payer",
+          "gross_amount"
+        ],
+        "returnType": "Result<i128, DaoError>"
+      },
+      {
+        "name": "configure_cascade_vaults",
+        "params": [
+          "admin",
+          "aegis_vault",
+          "emergency_vault",
+          "maintainer_vault"
+        ],
+        "returnType": "Result<(), DaoError>"
+      },
+      {
+        "name": "configure_sustainability",
+        "params": [
+          "admin",
+          "reserve_token"
+        ],
+        "returnType": "Result<(), DaoError>"
       },
       {
         "name": "create_proposal",
@@ -270,7 +483,8 @@ export const sorobanBindings = [
           "description",
           "proposal_type",
           "executable_payload"
-        ]
+        ],
+        "returnType": "Result<u64, DaoError>"
       },
       {
         "name": "disburse_aid",
@@ -280,84 +494,221 @@ export const sorobanBindings = [
           "source_token",
           "payout_token",
           "source_amount"
-        ]
+        ],
+        "returnType": "Result<i128, DaoError>"
+      },
+      {
+        "name": "disburse_aid_with_fallback",
+        "params": [
+          "admin",
+          "recipient",
+          "source_token",
+          "payout_token",
+          "source_amount"
+        ],
+        "returnType": "Result<i128, DaoError>"
+      },
+      {
+        "name": "disburse_grant",
+        "params": [
+          "proposal_id"
+        ],
+        "returnType": "Result<i128, DaoError>"
+      },
+      {
+        "name": "execute_grant_cascade",
+        "params": [
+          "executor",
+          "proposal_id",
+          "incident_id",
+          "asset",
+          "recipient",
+          "amount",
+          "public_inputs",
+          "proof_bytes"
+        ],
+        "returnType": "Result<i128, DaoError>"
       },
       {
         "name": "execute_proposal",
         "params": [
           "proposal_id"
-        ]
+        ],
+        "returnType": "Result<(), DaoError>"
       },
       {
         "name": "finalize_proposal",
         "params": [
           "proposal_id"
-        ]
+        ],
+        "returnType": "Result<ProposalStatus, DaoError>"
       },
       {
         "name": "get_admin",
-        "params": []
+        "params": [],
+        "returnType": "Option<Address>"
       },
       {
         "name": "get_cancellation_approval_count",
         "params": [
           "proposal_id"
-        ]
+        ],
+        "returnType": "u32"
+      },
+      {
+        "name": "get_cascade_vaults",
+        "params": [],
+        "returnType": "Option<CascadeVaults>"
       },
       {
         "name": "get_executed_proposals",
-        "params": []
+        "params": [],
+        "returnType": "SorobanVec<u64>"
       },
       {
         "name": "get_governance_params",
-        "params": []
+        "params": [],
+        "returnType": "(u64, u64, u32, u32)"
       },
       {
         "name": "get_governance_token",
-        "params": []
+        "params": [],
+        "returnType": "Option<Address>"
+      },
+      {
+        "name": "get_maintainer_funding",
+        "params": [
+          "maintainer"
+        ],
+        "returnType": "i128"
+      },
+      {
+        "name": "get_maintainer_grant",
+        "params": [
+          "proposal_id"
+        ],
+        "returnType": "Option<MaintainerGrant>"
       },
       {
         "name": "get_oracle",
-        "params": []
+        "params": [],
+        "returnType": "Option<Address>"
+      },
+      {
+        "name": "get_oracle_change_approval_count",
+        "params": [
+          "change_id"
+        ],
+        "returnType": "u32"
       },
       {
         "name": "get_proposal",
         "params": [
           "proposal_id"
-        ]
+        ],
+        "returnType": "Option<Proposal>"
       },
       {
         "name": "get_proposal_count",
-        "params": []
+        "params": [],
+        "returnType": "u64"
+      },
+      {
+        "name": "get_quorum_requirement",
+        "params": [
+          "proposal_id"
+        ],
+        "returnType": "(i128, i128)"
       },
       {
         "name": "get_security_multisig",
-        "params": []
+        "params": [],
+        "returnType": "(SorobanVec<Address>, u32)"
+      },
+      {
+        "name": "get_seeds",
+        "params": [
+          "offset",
+          "page_size"
+        ],
+        "returnType": "SorobanVec<PeerSeed>"
+      },
+      {
+        "name": "get_sustainability_stats",
+        "params": [],
+        "returnType": "SustainabilityStats"
       },
       {
         "name": "get_timelock",
         "params": [
           "proposal_id"
-        ]
+        ],
+        "returnType": "Option<TimelockState>"
       },
       {
         "name": "get_total_supply_at",
         "params": [
           "proposal_id"
-        ]
+        ],
+        "returnType": "i128"
       },
       {
         "name": "get_vote",
         "params": [
           "proposal_id",
           "voter"
-        ]
+        ],
+        "returnType": "Option<VoteRecord>"
+      },
+      {
+        "name": "get_voting_supply",
+        "params": [],
+        "returnType": "i128"
+      },
+      {
+        "name": "propose_add_seed",
+        "params": [
+          "proposer",
+          "identity",
+          "domain",
+          "vault_root"
+        ],
+        "returnType": "Result<u64, DaoError>"
+      },
+      {
+        "name": "propose_maintainer_grant",
+        "params": [
+          "proposer",
+          "maintainer",
+          "package",
+          "amount",
+          "title",
+          "description"
+        ],
+        "returnType": "Result<u64, DaoError>"
+      },
+      {
+        "name": "propose_oracle_change",
+        "params": [
+          "admin",
+          "oracle"
+        ],
+        "returnType": "Result<u64, DaoError>"
+      },
+      {
+        "name": "propose_remove_seed",
+        "params": [
+          "proposer",
+          "identity"
+        ],
+        "returnType": "Result<u64, DaoError>"
       },
       {
         "name": "queue_proposal",
         "params": [
           "proposal_id"
-        ]
+        ],
+        "returnType": "Result<TimelockState, DaoError>"
       },
       {
         "name": "quote_conversion",
@@ -365,21 +716,55 @@ export const sorobanBindings = [
           "from_token",
           "to_token",
           "amount"
-        ]
+        ],
+        "returnType": "Result<i128, DaoError>"
+      },
+      {
+        "name": "quote_conversion_or_fallback",
+        "params": [
+          "from_token",
+          "to_token",
+          "amount"
+        ],
+        "returnType": "Result<i128, DaoError>"
+      },
+      {
+        "name": "rotate_vote",
+        "params": [
+          "voter",
+          "proposal_id",
+          "direction"
+        ],
+        "returnType": "Result<(), DaoError>"
+      },
+      {
+        "name": "seed_count",
+        "params": [],
+        "returnType": "u32"
       },
       {
         "name": "set_governance_token",
         "params": [
           "admin",
           "new_token"
-        ]
+        ],
+        "returnType": "Result<(), DaoError>"
       },
       {
         "name": "set_oracle",
         "params": [
           "admin",
           "oracle"
-        ]
+        ],
+        "returnType": "Result<(), DaoError>"
+      },
+      {
+        "name": "set_oracle_fallback_bps",
+        "params": [
+          "admin",
+          "fallback_bps"
+        ],
+        "returnType": "Result<(), DaoError>"
       },
       {
         "name": "set_security_multisig",
@@ -387,14 +772,24 @@ export const sorobanBindings = [
           "admin",
           "guardians",
           "threshold"
-        ]
+        ],
+        "returnType": "Result<(), DaoError>"
+      },
+      {
+        "name": "set_voting_supply",
+        "params": [
+          "admin",
+          "supply"
+        ],
+        "returnType": "Result<(), DaoError>"
       },
       {
         "name": "transfer_admin",
         "params": [
           "current_admin",
           "new_admin"
-        ]
+        ],
+        "returnType": "Result<(), DaoError>"
       }
     ]
   },
@@ -408,21 +803,37 @@ export const sorobanBindings = [
         "params": [
           "payer",
           "gross_amount"
-        ]
+        ],
+        "returnType": "Result<i128, VaultError>"
       },
       {
         "name": "disburse",
-        "params": []
+        "params": [],
+        "returnType": "i128"
+      },
+      {
+        "name": "get_admin",
+        "params": [],
+        "returnType": "Option<Address>"
       },
       {
         "name": "maintainer_of",
         "params": [
           "package_hash"
-        ]
+        ],
+        "returnType": "Option<Maintainer>"
       },
       {
         "name": "packages",
-        "params": []
+        "params": [],
+        "returnType": "Vec<BytesN<32>>"
+      },
+      {
+        "name": "preview_fee",
+        "params": [
+          "gross_amount"
+        ],
+        "returnType": "Result<i128, VaultError>"
       },
       {
         "name": "register_maintainer",
@@ -430,23 +841,42 @@ export const sorobanBindings = [
           "package_hash",
           "maintainer",
           "weight"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "remove_maintainer",
         "params": [
           "package_hash"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "set_fee_bps",
         "params": [
           "fee_bps"
-        ]
+        ],
+        "returnType": "Result<(), VaultError>"
       },
       {
         "name": "stats",
-        "params": []
+        "params": [],
+        "returnType": "FundingStats"
+      },
+      {
+        "name": "transfer_admin",
+        "params": [
+          "current_admin",
+          "new_admin"
+        ],
+        "returnType": "Result<(), VaultError>"
+      },
+      {
+        "name": "upgrade",
+        "params": [
+          "new_wasm_hash"
+        ],
+        "returnType": "Result<(), VaultError>"
       }
     ]
   }

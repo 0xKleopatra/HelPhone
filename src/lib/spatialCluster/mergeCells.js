@@ -104,7 +104,16 @@ export function mergeCells(grid, params, { minPts = 8, relativeDensity = 0.5 } =
     for (const m of g.members) {
       radius = Math.max(radius, Math.hypot(m.cx - x, m.cy - y) + m.r);
     }
-    clusters.push({ x, y, count: g.count, radius, dense: isDense(root), cells: g.members.length });
+    clusters.push({
+      id: `cells:${root}`,
+      cellIds: [root],
+      x,
+      y,
+      count: g.count,
+      radius,
+      dense: isDense(root),
+      cells: g.members.length,
+    });
   }
   return clusters;
 }

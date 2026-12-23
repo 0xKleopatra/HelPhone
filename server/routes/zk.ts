@@ -4,12 +4,12 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { normalizeBase64 } from "../base64Utils.js";
-import { proverLimiter } from "../middleware/rateLimiter.js";
-import { AppError } from "../middleware/errorHandler.js";
+import { proverLimiter } from "../middleware/rateLimiter.ts";
+import { AppError } from "../middleware/errorHandler.ts";
 import {
   getFinalizedRoot,
   adaptiveFinalityDepth,
-} from "../lib/finality.js";
+} from "../lib/finality.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -201,7 +201,7 @@ import {
   aggregatorHealth,
   AggregationError,
   type AggregationRequest,
-} from "../services/zkAggregationCoordinator.js";
+} from "../services/zkAggregationCoordinator.ts";
 
 function aggregateHealthHandler(_req: Request, res: Response): void {
   res.json(aggregatorHealth());

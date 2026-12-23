@@ -85,3 +85,91 @@ export function createPartitionManifest(config) {
     ddl: renderPartitionDDL(partitions, config),
   };
 }
+
+export function upcomingMonthWindows(from = new Date(), count = 2) {
+  const windows = [];
+  let cursor = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), 1));
+  for (let i = 0; i <= count; i++) {
+    const start = new Date(cursor);
+    const end = nextMonth(cursor);
+    windows.push({
+      nameSuffix: monthKey(start),
+      from: start.toISOString(),
+      to: end.toISOString(),
+    });
+    cursor = end;
+  }
+  return windows;
+}
+
+export function requiredFuturePartitionNames(baseTable = "event_index", from = new Date()) {
+  return upcomingMonthWindows(from, 2).map((w) => `${baseTable}_${w.nameSuffix}`);
+}
+
+export async function inspectPartitionParent(query, baseTable = "event_index") {
+  const result = await query(
+    `SELECT c.relkind, pg_get_partkeydef(c.oid) AS partkey
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relname = $1 AND n.nspname = 'public'`,
+    [baseTable],
+  );
+  return result.rows?.[0] ?? null;
+}
+
+export async function ensureUpcomingMonthlyPartitions(query, { baseTable = "event_index", now = new Date() } = {}) {
+  const windows = upcomingMonthWindows(now, 2);
+  const created = [];
+  let parent = null;
+  try {
+    parent = await inspectPartitionParent(query, baseTable);
+  } catch {
+    parent = null;
+  }
+  const canCreateChildren = parent?.relkind === "p" && /created_at/i.test(String(parent.partkey || ""));
+
+  for (const window of windows) {
+    const name = `${baseTable}_${window.nameSuffix}`;
+    if (canCreateChildren) {
+      await query(
+        `CREATE TABLE IF NOT EXISTS ${quoteIdent(name)} PARTITION OF ${quoteIdent(baseTable)}
+         FOR VALUES FROM ('${window.from}') TO ('${window.to}')`,
+      );
+    }
+    await query(
+      `INSERT INTO event_index_partition_registry (partition_name, range_start, range_end)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (partition_name) DO NOTHING`,
+      [name, window.from, window.to],
+    );
+    created.push(name);
+  }
+  return created;
+}
+
+export async function findMissingRequiredPartitions(query, { baseTable = "event_index", now = new Date() } = {}) {
+  const required = requiredFuturePartitionNames(baseTable, now);
+  try {
+    const parent = await inspectPartitionParent(query, baseTable);
+    if (parent?.relkind === "p") {
+      const result = await query(
+        `SELECT c.relname AS partition_name
+         FROM pg_inherits i
+         JOIN pg_class c ON c.oid = i.inhrelid
+         JOIN pg_class p ON p.oid = i.inhparent
+         WHERE p.relname = $1`,
+        [baseTable],
+      );
+      const present = new Set((result.rows || []).map((r) => r.partition_name));
+      return required.filter((name) => !present.has(name));
+    }
+    const result = await query(
+      `SELECT partition_name FROM event_index_partition_registry WHERE partition_name = ANY($1::text[])`,
+      [required],
+    );
+    const present = new Set((result.rows || []).map((r) => r.partition_name));
+    return required.filter((name) => !present.has(name));
+  } catch (err) {
+    return required;
+  }
+}

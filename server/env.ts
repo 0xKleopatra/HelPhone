@@ -6,6 +6,57 @@
  */
 import { z } from 'zod';
 
+export const CORS_MAX_AGE = 86400;
+
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://helphone.com',
+  'https://staging.helphone.com',
+];
+
+function escapeOriginPattern(pattern: string): string {
+  return pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function compileOriginPattern(raw: string): RegExp | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const explicitRegex = /\\|\.\*|^\^|\$$/.test(trimmed);
+  let source: string;
+  if (explicitRegex) {
+    source = trimmed;
+    if (!source.startsWith('^')) source = `^${source}`;
+    if (!source.endsWith('$')) source += '$';
+  } else if (trimmed.includes('*')) {
+    source = `^${trimmed.split('*').map(escapeOriginPattern).join('.*')}$`;
+  } else {
+    source = `^${escapeOriginPattern(trimmed)}$`;
+  }
+  try {
+    return new RegExp(source);
+  } catch {
+    try {
+      return new RegExp(`^${escapeOriginPattern(trimmed)}$`);
+    } catch {
+      return null;
+    }
+  }
+}
+
+export function parseAllowedOrigins(raw?: string): string[] {
+  if (!raw?.trim()) return [...DEFAULT_ALLOWED_ORIGINS];
+  return raw.split(',').map((origin) => origin.trim()).filter(Boolean);
+}
+
+export function getAllowedOriginPatterns(): string[] {
+  return parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
+}
+
+export function getAllowedOriginRegexes(): RegExp[] {
+  return getAllowedOriginPatterns()
+    .map(compileOriginPattern)
+    .filter((pattern): pattern is RegExp => pattern !== null);
+}
+
 export const serverEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(3001),
@@ -26,10 +77,26 @@ export const serverEnvSchema = z.object({
   VAPID_PRIVATE_KEY: z.string().optional(),
   STELLAR_RPC_URL: z.string().url().optional(),
   STELLAR_RPC_FALLBACK_URLS: z.string().optional(),
+  HELPHONE_DAO_CONTRACT_ID: z.string().regex(/^C[A-Z2-7]{55}$/).optional(),
+  AEGIS_VAULT_ID: z.string().regex(/^C[A-Z2-7]{55}$/).optional(),
+  EMERGENCY_VAULT_ID: z.string().regex(/^C[A-Z2-7]{55}$/).optional(),
+  MAINTAINER_VAULT_ID: z.string().regex(/^C[A-Z2-7]{55}$/).optional(),
+  INDEXER_MAX_QUEUE: z.coerce.number().int().positive().max(100_000).default(1000),
+  POOL_PRESSURE_THRESHOLD: z.coerce.number().min(0.1).max(0.99).default(0.8),
+  INDEXER_RENEWER_SINGLE_INSTANCE: z.enum(['true', 'false']).optional(),
+  RENT_RENEWAL_BUDGET: z.coerce.number().int().positive().max(100).optional(),
+  TX_MAX_LEDGER_STALENESS: z.coerce.number().int().positive().max(16).default(2),
 }).superRefine((env, ctx) => {
   if (env.NODE_ENV !== 'production') return;
   for (const key of ['SESSION_SECRET', 'METRICS_BEARER_TOKEN', 'WHITELIST_ADMIN_TOKEN'] as const) {
     if (!env[key]) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'required in production' });
+  }
+  const cascadeKeys = ['HELPHONE_DAO_CONTRACT_ID', 'AEGIS_VAULT_ID', 'EMERGENCY_VAULT_ID', 'MAINTAINER_VAULT_ID'] as const;
+  const present = cascadeKeys.filter((key) => Boolean(env[key]));
+  if (present.length > 0 && present.length < cascadeKeys.length) {
+    for (const key of cascadeKeys) {
+      if (!env[key]) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'required when any cascade contract ID is set' });
+    }
   }
 });
 

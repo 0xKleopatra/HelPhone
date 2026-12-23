@@ -17,20 +17,20 @@ import express from 'express'
 import { traceIdFromRequest } from '../telemetry.js'
 import { ChaosEngine, armStartupChaos } from '../lib/chaosEngine.js'
 import { createChaosAdmissionMiddleware, createChaosAdminRouter } from '../middleware/chaos.js'
-import { compression as brotliCompression } from '../middleware/compression.js'
-import { logger, poolMonitorMiddleware } from '../middleware/logger.js'
-import { requestMetrics } from '../middleware/metrics.js'
-import { createCorsMiddleware } from '../middleware/cors.js'
+import { compression as brotliCompression } from '../middleware/compression.ts'
+import { logger, poolMonitorMiddleware } from '../middleware/logger.ts'
+import { requestMetrics } from '../middleware/metrics.ts'
+import { createCorsMiddleware } from '../middleware/cors.ts'
 import { createCspMiddleware } from '../middleware/csp.ts'
-import { keepAliveMiddleware } from '../middleware/keepAlive.js'
+import { keepAliveMiddleware } from '../middleware/keepAlive.ts'
 import {
   createDefaultRedisClient,
   createWhitelistAdminRouter,
   createWhitelistMiddleware,
   createWhitelistStore,
   isWhitelisted,
-} from '../middleware/whitelist.js'
-import { getRedis, isRedisConfigured } from '../lib/redis.js'
+} from '../middleware/whitelist.ts'
+import { getRedis, isRedisConfigured } from '../lib/redis.ts'
 
 // ── Rate limiter ─────────────────────────────────────────────────────────────
 // Counts requests per IP within a fixed window and returns 429 when the limit

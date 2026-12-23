@@ -16,8 +16,34 @@ let estimator: NetworkEstimator | null = null
 let unbridge: (() => void) | null = null
 let monitoring = false
 const listeners = new Set<() => void>()
+let failoverCount = 0
+let pinnedAttemptUrl: string | null = null
 
 const notify = () => listeners.forEach((l) => l())
+
+/** Snapshot the currently healthy RPC URL for one simulate→submit attempt. */
+export function pinActiveRpcUrl(): string | null {
+  const url = estimator?.getActiveUrl() ?? null
+  pinnedAttemptUrl = url
+  return url
+}
+
+export function getPinnedRpcUrl(): string | null {
+  return pinnedAttemptUrl
+}
+
+export function clearPinnedRpcUrl(): void {
+  pinnedAttemptUrl = null
+}
+
+export function getRpcFailoverCount(): number {
+  return failoverCount
+}
+
+/** Failover is recorded, but an in-flight pinned attempt keeps its original URL. */
+export function noteRpcFailover(): void {
+  failoverCount += 1
+}
 
 /** Register (or replace) the estimator for the current endpoint pool. */
 export function initRpcHealth(opts: EstimatorOptions): NetworkEstimator {
@@ -72,4 +98,6 @@ export function __resetRpcHealth(): void {
   unbridge = null
   monitoring = false
   listeners.clear()
+  failoverCount = 0
+  pinnedAttemptUrl = null
 }

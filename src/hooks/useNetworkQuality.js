@@ -55,5 +55,13 @@ export function useNetworkQuality() {
     return () => { cancelled = true; };
   }, []);
 
-  return { ...snapshot, clockOffsetMs: clock.offsetMs, clockAccuracyMs: clock.accuracyMs, refresh: probeRpcNow };
+  return {
+    ...snapshot,
+    clockOffsetMs: clock.offsetMs,
+    clockAccuracyMs: clock.accuracyMs,
+    refresh: probeRpcNow,
+    // Rendering capability is a separate dimension from network/data health.
+    renderingIndependent: true,
+    interpretEmptyResponders: snapshot.quality !== "offline",
+  };
 }

@@ -11,7 +11,7 @@ import { cpus } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeBase64 } from '../base64Utils.js'
-import { observeDuration } from '../middleware/metrics.js'
+import { observeDuration } from '../middleware/metrics.ts'
 
 const CIRCUIT_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'circuits', 'target', 'aegis.json')
 

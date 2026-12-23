@@ -16,20 +16,20 @@ import {
   candidateMode,
   shouldUseWebSocketFallback,
   type IceBenchmarkResult,
-} from '../../src/lib/webrtc.js'
-import { classifyProbeFailure, type ProbeFailureClass } from '../../src/lib/networkEstimator.js'
+} from '../../src/lib/webrtc.ts'
+import { classifyProbeFailure, type ProbeFailureClass } from '../../src/lib/networkEstimator.ts'
 import {
   createTrustBundle,
   verifyTrustBundle,
   signFederatedEnvelope,
   verifyFederatedEnvelope,
   isIdentityRevoked,
-} from '../../src/lib/crypto.js'
-import type { TrustBundle, FederatedEnvelope } from '../../src/lib/crypto.js'
-import { ReplayCache } from '../../src/lib/wsClient.js'
-import { parseFederatedEvent } from '../indexer/parser.js'
-import { recordHistoryEvent } from './history.js'
-import { localCrdtStore } from './sync.js'
+} from '../../src/lib/crypto.ts'
+import type { TrustBundle, FederatedEnvelope } from '../../src/lib/crypto.ts'
+import { ReplayCache } from '../../src/lib/wsClient.ts'
+import { parseFederatedEvent } from '../indexer/parser.ts'
+import { recordHistoryEvent } from './history.ts'
+import { localCrdtStore } from './sync.ts'
 import { recordDispatchShed } from '../indexer/auditStreamer.js'
 import { parseOrReject } from '../middleware/validate.ts'
 import {
@@ -43,8 +43,8 @@ import {
   issueCrossInstanceIou,
   netCrossInstanceIous,
   escalateUnpaidIouToDao,
-} from '../../src/lib/treasury.js'
-import type { CrossInstanceIou } from '../../src/lib/treasury.js'
+} from '../../src/lib/treasury.ts'
+import type { CrossInstanceIou } from '../../src/lib/treasury.ts'
 
 export interface FederationRouterOptions {
   instanceId?: string

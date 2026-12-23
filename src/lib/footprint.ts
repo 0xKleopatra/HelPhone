@@ -152,6 +152,17 @@ class FootprintTemplateCache {
     this.misses = 0
   }
 
+  invalidateContract(contractId: string): number {
+    let removed = 0
+    for (const key of [...this.entries.keys()]) {
+      if (key.startsWith(`${contractId}:`)) {
+        this.entries.delete(key)
+        removed += 1
+      }
+    }
+    return removed
+  }
+
   stats(): FootprintCacheStats {
     return {
       size: this.entries.size,
@@ -168,6 +179,26 @@ export const footprintCache = new FootprintTemplateCache()
 
 export function clearFootprintCache(): void {
   footprintCache.clear()
+}
+
+let footprintEpoch = 0
+
+export function getFootprintEpoch(): number {
+  return footprintEpoch
+}
+
+/** Drop cached templates for one contract after rent renewal / TTL extension. */
+export function invalidateFootprintsForContract(contractId: string): number {
+  const removed = footprintCache.invalidateContract(contractId)
+  footprintEpoch += 1
+  return removed
+}
+
+export function applyRemoteFootprintEpoch(epoch: number): void {
+  if (Number.isFinite(epoch) && epoch > footprintEpoch) {
+    footprintCache.clear()
+    footprintEpoch = epoch
+  }
 }
 
 export function footprintCacheStats(): FootprintCacheStats {

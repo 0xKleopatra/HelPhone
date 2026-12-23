@@ -17,7 +17,7 @@ import {
   type FinalityTier,
   type FinalityOptions,
   type LedgerSighting,
-} from '../lib/finality.js';
+} from '../lib/finality.ts';
 
 /** Parsed event types from the HelPhone contract */
 export type EventType = 'created' | 'accepted' | 'arrived' | 'resolved' | 'unknown' | 'federated_dispatch' | 'federated_ack' | 'checkpoint_committed';
@@ -47,6 +47,8 @@ export interface ParsedEvent {
 /**
  * Map contract event topic to a typed event name.
  */
+export { parseMultiContractEvents, eventIdentityKey, isCascadeEvent } from './eventIdentity.ts';
+
 export function classifyEvent(topics: string[]): EventType {
   const topic = topics[0]?.toLowerCase() || '';
 

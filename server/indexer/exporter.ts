@@ -554,6 +554,108 @@ export async function projectCheckpointCommitted(
  * to '0/0' so the subscriber restarts from the beginning of the WAL stream
  * for that sequence range.
  */
+export interface EventExportCursor {
+  ledger: number;
+  txHash: string;
+  eventIndex: number;
+}
+
+export function encodeExportCursor(cursor: EventExportCursor): string {
+  return Buffer.from(`${cursor.ledger}:${cursor.txHash}:${cursor.eventIndex}`).toString('base64url');
+}
+
+export function decodeExportCursor(raw: string | null | undefined): EventExportCursor | null {
+  if (!raw) return null;
+  try {
+    const [ledger, txHash, eventIndex] = Buffer.from(raw, 'base64url').toString('utf8').split(':');
+    const parsed = { ledger: Number(ledger), txHash, eventIndex: Number(eventIndex) };
+    if (!Number.isFinite(parsed.ledger) || !parsed.txHash || !Number.isInteger(parsed.eventIndex)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Partition-aware, cursor-paginated event export. Avoids full-table scans and
+ * uses a bounded statement timeout so live inserts are not blocked.
+ */
+export async function exportEventIndexPage(
+  client: QueryRunner,
+  opts: {
+    fromLedger: number;
+    toLedger: number;
+    limit?: number;
+    cursor?: EventExportCursor | null;
+    statementTimeoutMs?: number;
+  },
+): Promise<{ rows: unknown[]; nextCursor: string | null }> {
+  const limit = Math.min(1000, Math.max(1, opts.limit ?? 250));
+  const timeout = Math.max(1000, opts.statementTimeoutMs ?? 15_000);
+  const run = async (dedicated: QueryRunner) => {
+    await dedicated.query("BEGIN");
+    try {
+      await dedicated.query(`SET LOCAL statement_timeout = ${timeout}`);
+      const params: unknown[] = [opts.fromLedger, opts.toLedger];
+      let sql = `
+    SELECT ledger_seq, tx_hash, event_index, contract_id, event_type, topics, data, created_at
+    FROM event_index
+    WHERE ledger_seq >= $1 AND ledger_seq <= $2
+  `;
+      if (opts.cursor) {
+        sql += ` AND (ledger_seq, tx_hash, event_index) > ($3, $4, $5)`;
+        params.push(opts.cursor.ledger, opts.cursor.txHash, opts.cursor.eventIndex);
+      }
+      sql += ` ORDER BY ledger_seq ASC, tx_hash ASC, event_index ASC LIMIT $${params.length + 1}`;
+      params.push(limit);
+      const result = await dedicated.query(sql, params);
+      await dedicated.query("COMMIT");
+      const rows = result.rows ?? [];
+      const last = rows[rows.length - 1] as { ledger_seq?: number; tx_hash?: string; event_index?: number } | undefined;
+      return {
+        rows,
+        nextCursor: last
+          ? encodeExportCursor({
+              ledger: Number(last.ledger_seq),
+              txHash: String(last.tx_hash),
+              eventIndex: Number(last.event_index),
+            })
+          : null,
+      };
+    } catch (err) {
+      try {
+        await dedicated.query("ROLLBACK");
+      } catch {
+        // keep original error
+      }
+      throw err;
+    }
+  };
+
+  const pool = client as QueryRunner & {
+    acquire?: () => Promise<QueryRunner>;
+    release?: (dedicated: QueryRunner) => void;
+  };
+  if (typeof pool.acquire === "function" && typeof pool.release === "function") {
+    const dedicated = await pool.acquire();
+    try {
+      return await run(dedicated);
+    } finally {
+      pool.release(dedicated);
+    }
+  }
+  return run(client);
+}
+
+export function isInsideMaintenanceWindow(
+  now = new Date(),
+  startHour = Number(process.env.DB_MAINTENANCE_WINDOW_START_UTC ?? 2),
+  endHour = Number(process.env.DB_MAINTENANCE_WINDOW_END_UTC ?? 5),
+): boolean {
+  const hour = now.getUTCHours();
+  return hour >= startHour && hour < endHour;
+}
+
 export async function rewindCheckpointWatermark(
   client: QueryRunner,
   targetSeq: number,

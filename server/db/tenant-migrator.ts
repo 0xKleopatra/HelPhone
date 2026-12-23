@@ -28,7 +28,7 @@ import {
   ensureSchemaMigrationsTable,
   runMigrations,
   schemaMigrationsTable,
-} from './migrator.js';
+} from './migrator.ts';
 
 // ── Tenant registry ───────────────────────────────────────────────────────────
 
@@ -283,7 +283,7 @@ const ranViaCli = process.argv[1] && process.argv[1].endsWith('tenant-migrator.t
 
 if (ranViaCli) {
   // For CLI use, build a single-tenant registry from the default pool.
-  const { getClient } = await import('./connection.js');
+  const { getClient } = await import('./connection.ts');
   const client = await getClient();
   const runner: MigrationRunner = {
     name: 'cli-pool-client',

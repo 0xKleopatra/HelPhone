@@ -6,9 +6,9 @@ import {
   LwwElementSet,
   STATUS_LATTICE_RANK,
   PRIORITY_LATTICE_RANK,
-} from '../../src/lib/crdt.js'
-import type { LwwOperation, VectorClock } from '../../src/lib/crdt.js'
-import { computeReconciliationMerge, type AnnotatedOperation } from '../../src/lib/crdtAdvanced.js'
+} from '../../src/lib/crdt.ts'
+import type { LwwOperation, VectorClock } from '../../src/lib/crdt.ts'
+import { computeReconciliationMerge, type AnnotatedOperation } from '../../src/lib/crdtAdvanced.ts'
 import { stateDigest, sumVector } from '../../src/lib/syncIntegrity.js'
 import { compareForPaging, cutPage } from '../../src/lib/syncPaging.js'
 import { parseOrReject, sendValidationError } from '../middleware/validate.ts'

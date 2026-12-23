@@ -893,6 +893,36 @@ export function clearLongTaskTelemetryEvents(): void {
   longTaskTelemetryBuffer.length = 0;
 }
 
+let offlineGapCleanup: (() => void) | null = null;
+
+/** Record connectivity outage duration without including user or location data. */
+export function trackOfflineGap(): () => void {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return () => {}
+  if (offlineGapCleanup) return offlineGapCleanup
+
+  let offlineAt = navigator.onLine ? null : Date.now()
+  const onOffline = () => {
+    offlineAt ??= Date.now()
+  }
+  const onOnline = () => {
+    if (offlineAt === null) return
+    const durationMs = Math.max(0, Date.now() - offlineAt)
+    offlineAt = null
+    const span = tracer.startSpan('connectivity.offline_gap')
+    span.setAttribute('connectivity.offline_duration_ms', durationMs)
+    span.end()
+  }
+
+  window.addEventListener('offline', onOffline)
+  window.addEventListener('online', onOnline)
+  offlineGapCleanup = () => {
+    window.removeEventListener('offline', onOffline)
+    window.removeEventListener('online', onOnline)
+    offlineGapCleanup = null
+  }
+  return offlineGapCleanup
+}
+
 /**
  * Track video performance metrics (Issue #745)
  */
