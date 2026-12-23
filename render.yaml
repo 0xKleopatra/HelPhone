@@ -36,6 +36,18 @@ services:
       - key: CONTRACT_ID
         value: fromEnv
         sync: false
+      - key: HELPHONE_DAO_CONTRACT_ID
+        sync: false
+      - key: AEGIS_VAULT_ID
+        sync: false
+      - key: EMERGENCY_VAULT_ID
+        sync: false
+      - key: MAINTAINER_VAULT_ID
+        sync: false
+      - key: INDEXER_MAX_QUEUE
+        value: "1000"
+      - key: POOL_PRESSURE_THRESHOLD
+        value: "0.8"
       - key: STELLAR_NETWORK
         value: fromEnv
         sync: false
@@ -114,6 +126,18 @@ services:
       - key: CONTRACT_ID
         value: fromEnv
         sync: false
+      - key: HELPHONE_DAO_CONTRACT_ID
+        sync: false
+      - key: AEGIS_VAULT_ID
+        sync: false
+      - key: EMERGENCY_VAULT_ID
+        sync: false
+      - key: MAINTAINER_VAULT_ID
+        sync: false
+      - key: INDEXER_MAX_QUEUE
+        value: "1000"
+      - key: POOL_PRESSURE_THRESHOLD
+        value: "0.8"
       - key: STELLAR_NETWORK
         value: fromEnv
         sync: false

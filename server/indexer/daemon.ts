@@ -6,13 +6,24 @@
  */
 import * as StellarSdk from '@stellar/stellar-sdk';
 import { observeLink } from '../middleware/metrics.ts';
+import { persistLedgerBatch, groupEventsByLedger } from './batchPersist.ts';
+import { BoundedLedgerQueue, shouldPausePolling, resumeJitterMs } from './boundedQueue.ts';
+import { parseMultiContractEvents } from './eventIdentity.ts';
+import { patchOpsSnapshot } from '../opsMetrics.ts';
+import { getStats } from '../db/connection.ts';
+import { loadAuditOffset, streamerLagMs } from './auditStreamer.js';
+import { evaluateReliabilityAlerts, sendOperationalAlert, shouldEmitReliabilityAlert } from '../lib/alertWebhook.ts';
+import { getOpsSnapshot } from '../opsMetrics.ts';
 
 export interface IndexerConfig {
   rpcUrl: string;
   networkPassphrase: string;
   contractId: string;
+  contractIds?: string[];
   pollIntervalMs: number;
   dbPool: any; // PostgreSQL pool
+  maxQueue?: number;
+  poolPressureThreshold?: number;
 }
 
 export interface IndexedEvent {
@@ -53,16 +64,17 @@ export function decodeEventData(data: any): any {
  */
 export async function fetchEvents(
   server: StellarSdk.SorobanRpc.Server,
-  contractId: string,
+  contractId: string | string[],
   fromLedger: number,
   limit: number = 100
 ): Promise<any[]> {
+  const contractIds = Array.isArray(contractId) ? contractId.filter(Boolean) : [contractId];
   try {
     const response = await server.getEvents({
       startLedger: fromLedger,
       filters: [{
         type: 'contract',
-        contractIds: [contractId],
+        contractIds,
       }],
       limit,
       sortOrder: 'asc',
@@ -138,42 +150,97 @@ export async function updateCursor(
 export async function startIndexer(config: IndexerConfig): Promise<void> {
   const server = new StellarSdk.SorobanRpc.Server(config.rpcUrl);
   const { dbPool, contractId, pollIntervalMs } = config;
+  const contractIds = config.contractIds?.length ? config.contractIds : [contractId];
+  const queue = new BoundedLedgerQueue(config.maxQueue ?? (Number(process.env.INDEXER_MAX_QUEUE) || 1000));
+  const poolPressureThreshold = config.poolPressureThreshold ?? (Number(process.env.POOL_PRESSURE_THRESHOLD) || 0.8);
 
-  console.log(`[Indexer] Starting indexer daemon for contract ${contractId}`);
+  console.log(`[Indexer] Starting indexer daemon for contracts ${contractIds.join(',')}`);
 
   while (true) {
     try {
-      const lastLedger = await getLastIndexedLedger(dbPool);
-      const events = await fetchEvents(server, contractId, lastLedger + 1);
+      const stats = typeof getStats === 'function' ? getStats() : { active: 0, maxConnections: 20, waiting: 0 };
+      const utilization = stats.maxConnections ? stats.active / stats.maxConnections : 0;
+      let streamerLag: number | null = null;
+      try {
+        const offset = await loadAuditOffset((sql: string, params?: unknown[]) => dbPool.query(sql, params));
+        streamerLag = streamerLagMs(offset?.updated_at);
+        patchOpsSnapshot((ops) => {
+          ops.streamer.lagMs = streamerLag;
+          ops.streamer.offset = offset?.last_ledger != null ? String(offset.last_ledger) : null;
+        });
+      } catch {
+        streamerLag = null;
+      }
+      const pause = shouldPausePolling({
+        queueDepth: queue.depth,
+        maxQueue: queue.maxQueue,
+        poolUtilization: utilization,
+        poolPressureThreshold,
+        streamerLagMs: streamerLag,
+      });
+      patchOpsSnapshot((ops) => {
+        ops.indexer.queueDepth = queue.depth;
+        ops.indexer.maxQueue = queue.maxQueue;
+        ops.indexer.pollingPaused = pause.paused;
+        ops.indexer.pauseReason = pause.reason;
+        ops.pool.utilization = utilization;
+        ops.pool.waiting = stats.waiting ?? 0;
+        ops.pool.maxConnections = stats.maxConnections ?? 20;
+      });
 
-      if (events.length > 0) {
-        console.log(`[Indexer] Processing ${events.length} events from ledger ${lastLedger + 1}`);
-
-        for (const event of events) {
-          const indexedEvent: IndexedEvent = {
-            eventType: parseEventTopics(event.topics)[0] || 'unknown',
-            contractId: event.contractId,
-            ledgerSeq: event.ledgerSequence,
-            txHash: event.transactionHash,
-            eventIndex: event.eventIndex,
-            topics: parseEventTopics(event.topics),
-            data: decodeEventData(event.data),
-          };
-
-          await storeEvent(dbPool, indexedEvent);
+      if (!pause.paused) {
+        const lastLedger = await getLastIndexedLedger(dbPool);
+        const events = await fetchEvents(server, contractIds, lastLedger + 1);
+        if (events.length > 0) {
+          const identified = parseMultiContractEvents(events);
+          const byLedger = new Map<number, typeof identified>();
+          for (const event of identified) {
+            const ledger = Number(event.ledgerSequence ?? event.ledgerSeq);
+            const list = byLedger.get(ledger) ?? [];
+            list.push(event);
+            byLedger.set(ledger, list);
+          }
+          for (const [ledger, ledgerEvents] of [...byLedger.entries()].sort((a, b) => a[0] - b[0])) {
+            if (!queue.enqueue(ledger, ledgerEvents)) break;
+          }
         }
+      }
 
-        const lastEvent = events[events.length - 1];
-        const lastEventLedger = lastEvent.ledgerSequence;
-        await updateCursor(dbPool, lastEventLedger);
-        const lag = indexerLagSeconds((lastEvent as { ledgerClosedAt?: string }).ledgerClosedAt);
+      while (queue.depth > 0) {
+        const next = queue.dequeue();
+        if (!next) break;
+        const ledgerEvents = next.payload as Array<Record<string, unknown>>;
+        const persistable = ledgerEvents.map((event) => ({
+          eventType: parseEventTopics((event.topics as unknown[]) ?? [])[0] || 'unknown',
+          contractId: String(event.contractId ?? ''),
+          ledgerSeq: Number(event.ledgerSequence ?? event.ledgerSeq),
+          txHash: String(event.transactionHash ?? event.txHash ?? ''),
+          eventIndex: Number(event.eventIndex),
+          topics: parseEventTopics((event.topics as unknown[]) ?? []),
+          data: decodeEventData(event.data),
+        }));
+        const grouped = groupEventsByLedger(persistable);
+        for (const batch of grouped.values()) {
+          await persistLedgerBatch(dbPool, batch);
+        }
+        await updateCursor(dbPool, next.ledger);
+        const lastEvent = ledgerEvents[ledgerEvents.length - 1] as { ledgerClosedAt?: string };
+        const lag = indexerLagSeconds(lastEvent?.ledgerClosedAt);
         if (lag !== null) observeLink('indexer.lag', lag);
-        console.log(`[Indexer] Cursor updated to ledger ${lastEventLedger}`);
+      }
+
+      const alerts = evaluateReliabilityAlerts(getOpsSnapshot());
+      for (const alert of alerts) {
+        if (!shouldEmitReliabilityAlert(alert.rule)) continue;
+        void sendOperationalAlert(alert).catch((err) => {
+          console.error('[Indexer] reliability alert delivery failed', err);
+        });
       }
     } catch (error) {
       console.error('[Indexer] Error in indexer loop:', error);
     }
 
-    await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
+    const delay = pollIntervalMs + (queue.depth === 0 ? 0 : resumeJitterMs());
+    await new Promise(resolve => setTimeout(resolve, delay));
   }
 }

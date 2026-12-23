@@ -37,6 +37,7 @@ import { createOGPreviewRouter } from './routes/ogPreview.js'
 import { createSupplyChainRouters } from './routes/supplyChainSecurity.js'
 import { getRedis } from './lib/redis.js'
 import { startIndexerBootstrap, getIndexerBootstrapStatus } from './bootstrap/indexer.ts'
+import { getPool } from './db/connection.ts'
 
 const PORT = process.env.PORT || 3001
 
@@ -219,7 +220,7 @@ if (process.env.NODE_ENV !== 'test') {
           .map((s) => s.trim())
           .filter(Boolean),
         rentEnvelopeMaxStroops: Number(process.env.INDEXER_RENT_ENVELOPE_MAX_STROOPS || 0),
-        dbPool: stateExporter as unknown as { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> },
+        dbPool: getPool() as unknown as { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> },
       } as any).catch((err) => console.error('[bootstrap.indexer] failed to start', err))
     }
   })

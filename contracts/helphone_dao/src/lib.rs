@@ -55,6 +55,21 @@ pub enum DataKey {
     SeedEntry(Address),
     /// Instance-level ordered index: Vec<Address> of all seed identities.
     SeedIndex,
+    /// Configured downstream vault addresses for cross-contract grant cascades (ISP-021).
+    CascadeVaults,
+    /// Per-proposal cascade execution state so a grant cascade cannot be double-executed.
+    CascadeExecuted(u64),
+    /// Set before cascade-driven `execute_proposal` so the sustainability rail
+    /// does not also pay the same FundAllocation from the DAO reserve.
+    CascadeIntent(u64),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct CascadeVaults {
+    pub aegis_vault: Address,
+    pub emergency_vault: Address,
+    pub maintainer_vault: Address,
 }
 
 // ── Types ──────────────────────────────────────────────────────────
@@ -171,6 +186,19 @@ pub enum DaoError {
     SeedAlreadyExists = 34,
     InvalidDomain = 35,
     InvalidVaultRoot = 36,
+    CascadeNotConfigured = 37,
+    CascadeAlreadyExecuted = 38,
+}
+
+#[contractevent(topics = ["grant_cascade"], data_format = "map")]
+pub struct GrantCascadeEvent<'a> {
+    #[topic]
+    pub proposal_id: &'a u64,
+    #[topic]
+    pub incident_id: &'a u32,
+    pub aegis_vault: &'a Address,
+    pub recipient: &'a Address,
+    pub amount: &'a i128,
 }
 
 // ── Events ─────────────────────────────────────────────────────────
@@ -641,10 +669,6 @@ impl HelPhoneDao {
             proposal.status = status;
         }
 
-        if proposal.status != ProposalStatus::Passed {
-            return Err(DaoError::NotPassed);
-        }
-
         if proposal.status == ProposalStatus::Passed {
             return Err(DaoError::QueueRequired);
         }
@@ -687,7 +711,11 @@ impl HelPhoneDao {
 
         // Grant proposals pay out immediately when the reserve covers them;
         // otherwise the grant stays Pending for a later `disburse_grant`.
-        if sustainability::get_grant(&env, proposal_id).is_some() {
+        // Cascade payouts use the Aegis rail instead, so skip the reserve
+        // transfer when this proposal is already committed to a cascade.
+        if sustainability::get_grant(&env, proposal_id).is_some()
+            && !env.storage().persistent().has(&DataKey::CascadeIntent(proposal_id))
+        {
             match sustainability::disburse(&env, proposal_id) {
                 Ok(_) | Err(DaoError::InsufficientReserve) => {}
                 Err(e) => return Err(e),
@@ -705,7 +733,7 @@ impl HelPhoneDao {
             .get(&DataKey::Proposal(proposal_id))
             .ok_or(DaoError::ProposalNotFound)?;
         if proposal.status == ProposalStatus::Active {
-            proposal.status = Self::finalize_proposal(&env, proposal_id)?;
+            proposal.status = Self::finalize_proposal(env.clone(), proposal_id)?;
         }
         if proposal.status != ProposalStatus::Passed {
             return Err(DaoError::NotPassed);
@@ -991,6 +1019,11 @@ impl HelPhoneDao {
             .ok_or(DaoError::ProposalNotFound)?;
         if proposal.status != ProposalStatus::Executed {
             return Err(DaoError::NotPassed);
+        }
+        if env.storage().persistent().has(&DataKey::CascadeIntent(proposal_id))
+            || env.storage().persistent().has(&DataKey::CascadeExecuted(proposal_id))
+        {
+            return Err(DaoError::CascadeAlreadyExecuted);
         }
         sustainability::disburse(&env, proposal_id)
     }
@@ -1528,6 +1561,145 @@ impl HelPhoneDao {
             .get(&DataKey::SeedIndex)
             .unwrap_or(SorobanVec::new(&env));
         index.len()
+    }
+
+    /// Admin: configure the downstream vault contracts for the ISP-021 grant cascade
+    /// (`helphone_dao -> aegis_vault -> emergency_vault -> maintainer_vault`).
+    pub fn configure_cascade_vaults(
+        env: Env,
+        admin: Address,
+        aegis_vault: Address,
+        emergency_vault: Address,
+        maintainer_vault: Address,
+    ) -> Result<(), DaoError> {
+        require_admin(&env, &admin)?;
+        let vaults = CascadeVaults {
+            aegis_vault,
+            emergency_vault,
+            maintainer_vault,
+        };
+        env.storage()
+            .instance()
+            .set(&DataKey::CascadeVaults, &vaults);
+        Ok(())
+    }
+
+    pub fn get_cascade_vaults(env: Env) -> Option<CascadeVaults> {
+        env.storage().instance().get(&DataKey::CascadeVaults)
+    }
+
+    /// Hop 1 of the ISP-021 cross-contract grant cascade.
+    /// Executes a passed + timelocked `FundAllocation` proposal (or uses an
+    /// already-executed one whose cascade has not yet completed), then invokes
+    /// `aegis_vault::release_dao_grant` with `helphone_dao` as the authorized
+    /// contract invoker.
+    pub fn execute_grant_cascade(
+        env: Env,
+        executor: Address,
+        proposal_id: u64,
+        incident_id: u32,
+        asset: Address,
+        recipient: Address,
+        amount: i128,
+        public_inputs: soroban_sdk::Bytes,
+        proof_bytes: soroban_sdk::Bytes,
+    ) -> Result<i128, DaoError> {
+        executor.require_auth();
+
+        if amount <= 0 {
+            return Err(DaoError::InvalidAmount);
+        }
+
+        let cascade_key = DataKey::CascadeExecuted(proposal_id);
+        if env.storage().persistent().has(&cascade_key) {
+            return Err(DaoError::CascadeAlreadyExecuted);
+        }
+
+        let vaults: CascadeVaults = env
+            .storage()
+            .instance()
+            .get(&DataKey::CascadeVaults)
+            .ok_or(DaoError::CascadeNotConfigured)?;
+
+        let proposal: Proposal = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Proposal(proposal_id))
+            .ok_or(DaoError::ProposalNotFound)?;
+
+        if proposal.proposal_type != ProposalType::FundAllocation {
+            return Err(DaoError::InvalidProposal);
+        }
+
+        // Bind cascade payout args to the voted grant when one is attached.
+        // Callers cannot redirect a passed FundAllocation to a different
+        // recipient or inflate the approved amount.
+        if let Some(grant) = sustainability::get_grant(&env, proposal_id) {
+            if grant.status == sustainability::GrantStatus::Disbursed {
+                return Err(DaoError::GrantAlreadyDisbursed);
+            }
+            if grant.amount != amount {
+                return Err(DaoError::InvalidAmount);
+            }
+            if grant.maintainer != recipient {
+                return Err(DaoError::InvalidProposal);
+            }
+        }
+
+        let aegis_emergency: Option<Address> = env.invoke_contract(
+            &vaults.aegis_vault,
+            &Symbol::new(&env, "get_emergency_vault"),
+            SorobanVec::new(&env),
+        );
+        if aegis_emergency != Some(vaults.emergency_vault.clone()) {
+            return Err(DaoError::CascadeNotConfigured);
+        }
+        let emergency_maintainer: Option<Address> = env.invoke_contract(
+            &vaults.emergency_vault,
+            &Symbol::new(&env, "get_maintainer_vault"),
+            SorobanVec::new(&env),
+        );
+        if emergency_maintainer != Some(vaults.maintainer_vault.clone()) {
+            return Err(DaoError::CascadeNotConfigured);
+        }
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::CascadeIntent(proposal_id), &true);
+
+        if proposal.status != ProposalStatus::Executed {
+            Self::execute_proposal(env.clone(), proposal_id)?;
+        }
+
+        let this = env.current_contract_address();
+        let mut args: SorobanVec<Val> = SorobanVec::new(&env);
+        args.push_back(this.into_val(&env));
+        args.push_back(proposal_id.into_val(&env));
+        args.push_back(incident_id.into_val(&env));
+        args.push_back(asset.into_val(&env));
+        args.push_back(recipient.clone().into_val(&env));
+        args.push_back(amount.into_val(&env));
+        args.push_back(public_inputs.into_val(&env));
+        args.push_back(proof_bytes.into_val(&env));
+
+        let released: i128 = env.invoke_contract(
+            &vaults.aegis_vault,
+            &Symbol::new(&env, "release_dao_grant"),
+            args,
+        );
+
+        env.storage().persistent().set(&cascade_key, &true);
+
+        GrantCascadeEvent {
+            proposal_id: &proposal_id,
+            incident_id: &incident_id,
+            aegis_vault: &vaults.aegis_vault,
+            recipient: &recipient,
+            amount: &released,
+        }
+        .publish(&env);
+
+        Ok(released)
     }
 
     /// Admin: transfer admin role.

@@ -11,7 +11,10 @@ export interface RedisHashClient {
   hget(key: string, field: string): Promise<string | null>
   hdel(key: string, ...fields: string[]): Promise<number>
   hgetall(key: string): Promise<Record<string, string>>
-  set?(key: string, value: string, mode: 'EX', seconds: number): Promise<unknown>
+  set?(key: string, value: string, ...args: Array<string | number>): Promise<unknown>
+  get?(key: string): Promise<string | null>
+  del?(key: string): Promise<unknown>
+  eval?(script: string, numKeys: number, ...args: string[]): Promise<unknown>
   getdel?(key: string): Promise<string | null>
 }
 

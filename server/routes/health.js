@@ -22,5 +22,26 @@ export function createHealthRouter({ readiness = () => true, dispatch } = {}) {
       res.set("Cache-Control", "no-store").json(dispatch());
     });
   }
+  healthRouter.get("/ops", async (_req, res) => {
+    try {
+      const { getOpsSnapshot } = await import("../opsMetrics.ts");
+      const snapshot = getOpsSnapshot();
+      res.set("Cache-Control", "no-store").json({
+        rpc: snapshot.rpc,
+        footprint: snapshot.footprint,
+        renewer: snapshot.renewer,
+        restoreRequiredCount: snapshot.restoreRequiredCount,
+        txFailures: snapshot.txFailures,
+        indexer: snapshot.indexer,
+        pool: snapshot.pool,
+        streamer: snapshot.streamer,
+        partitions: snapshot.partitions,
+        exporter: snapshot.exporter,
+        maintenance: snapshot.maintenance,
+      });
+    } catch (err) {
+      res.status(503).json({ error: "ops metrics unavailable" });
+    }
+  });
   return healthRouter;
 }

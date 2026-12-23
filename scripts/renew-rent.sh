@@ -15,6 +15,7 @@ if [ -z "${RENT_RENEWAL_SOURCE_SECRET:-}" ]; then
 fi
 
 echo "[renew-rent] Starting rent renewal scan at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo "[renew-rent] Uses renewer:lock:<contract> Redis locks; defers when Redis is down unless INDEXER_RENEWER_SINGLE_INSTANCE=true"
 echo "[renew-rent] RPC: ${RPC_URL} | Network: ${NETWORK}"
 
 node --loader ts-node/esm -e "

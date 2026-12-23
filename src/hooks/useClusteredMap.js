@@ -17,6 +17,8 @@ import {
   updateViewportOrigin,
 } from "../lib/spatialCluster/viewportGrid.js";
 import { clusterTelemetry } from "../lib/clusterTelemetry.js";
+import { attachClusterIdentities, remapClusterSelection } from "../lib/clusterIdentity.js";
+import { decideRenderTier } from "../lib/renderTier.ts";
 
 /**
  * @param {{
@@ -83,7 +85,8 @@ export function useClusteredMap({
     const options = { preferred };
     if (factoriesRef.current) options.factories = factoriesRef.current;
 
-    createClusterer(params, options)
+    decideRenderTier()
+      .then((decision) => createClusterer(params, { ...options, capabilities: decision.capabilities }))
       .then((clusterer) => {
         if (cancelled) {
           clusterer.destroy();
@@ -138,11 +141,17 @@ export function useClusteredMap({
       try {
         const { grid, timings: t } = await clusterer.cluster(pixels);
         if (cancelled) return;
-        const merged = mergeCells(grid, params, { minPts, relativeDensity }).map((cluster) => ({
-          ...cluster,
-          ...clusterToLngLat(cluster, viewState, width, height, tileSize),
-        }));
-        setClusters(merged);
+        const merged = attachClusterIdentities(
+          mergeCells(grid, params, { minPts, relativeDensity }).map((cluster) => ({
+            ...cluster,
+            ...clusterToLngLat(cluster, viewState, width, height, tileSize),
+          })),
+        );
+        setClusters((prev) => {
+          const selected = prev.find((c) => c.selected)?.id;
+          const remapped = remapClusterSelection(selected, merged);
+          return merged.map((c) => ({ ...c, selected: remapped ? c.id === remapped.id : false }));
+        });
         setTimings(t);
         setUpdateCount((n) => n + 1);
         telemetry.record({

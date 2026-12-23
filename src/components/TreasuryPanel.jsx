@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { STROOPS, disbursementUsage } from "../lib/treasury";
 import { formatStroopsFloor } from "../lib/treasuryMath";
+import { reconcileCascadeStatus } from "../lib/grantCascade";
 
 const card = {
   background: "var(--hp-forest)",
@@ -26,10 +27,68 @@ function costTrend(summary) {
 }
 
 /** Real-time multi-asset treasury reserves with daily disbursement usage. */
-export function TreasuryPanel({ rows, loading = false, stateCostSummary = null }) {
+const CASCADE_STEPS = ["proposed", "executing", "released", "disbursed", "fee-settled"];
+
+export function CascadeStatusCard({ proposalId, historyEvents = [], txState = "idle", error = null, ops = null }) {
+  const indexed = reconcileCascadeStatus(historyEvents);
+  const pending = txState === "submitted" || txState === "pending";
+  const failed = txState === "failed" || Boolean(error);
+  const status = failed ? "failed" : pending && indexed === "proposed" ? "executing" : indexed;
+  return (
+    <section aria-label="Grant cascade status" style={card} data-testid="cascade-status">
+      <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Grant cascade</h2>
+      <p style={muted}>Proposal {proposalId ?? "—"}</p>
+      <ol style={{ margin: "8px 0", paddingLeft: "18px" }}>
+        {CASCADE_STEPS.map((step) => (
+          <li key={step} data-active={status === step} style={{ color: status === step ? "#ECE0CC" : "rgba(242,236,220,0.5)" }}>
+            {step}
+          </li>
+        ))}
+      </ol>
+      {pending && <p role="status">Cascade submitted; waiting for on-chain confirmation. Not marked disbursed yet.</p>}
+      {failed && (
+        <p role="alert" style={{ color: "var(--hp-coral)" }}>
+          {error?.hop ? `Failed at ${error.hop}: ` : ""}
+          {error?.message || "Cascade transaction failed."}
+        </p>
+      )}
+      {ops?.rpc && !ops.rpc.healthy && (
+        <p style={muted}>RPC is degraded. This is temporary network state, not a permanent grant failure.</p>
+      )}
+    </section>
+  );
+}
+
+export function TreasuryPanel({ rows, loading = false, stateCostSummary = null, cascade = null, ops = null }) {
   const trend = costTrend(stateCostSummary);
+  const [historyEvents, setHistoryEvents] = useState(cascade?.historyEvents ?? []);
+
+  useEffect(() => {
+    if (!cascade?.proposalId) return undefined;
+    let cancelled = false;
+    const base = "";
+    fetch(`${base}/api/history/cascade/${cascade.proposalId}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (!cancelled && body?.events) setHistoryEvents(body.events);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cascade?.proposalId]);
+
   return (
     <section aria-label="Treasury reserves" style={card}>
+      {cascade && (
+        <CascadeStatusCard
+          proposalId={cascade.proposalId}
+          historyEvents={historyEvents}
+          txState={cascade.txState}
+          error={cascade.error}
+          ops={ops}
+        />
+      )}
       <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Treasury reserves</h2>
       {loading && rows.length === 0 ? (
         <p style={muted} role="status">Loading treasury…</p>

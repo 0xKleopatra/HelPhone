@@ -14,7 +14,9 @@ The React error boundary creates a W3C trace context for each captured render er
 
 `GET /events/ws` upgrades to WebSocket. The relay supports the request lifecycle topics and responds to a `subscribe` message with an acknowledgement. A validated `tenant` query parameter filters events that include a matching tenant ID; events without a tenant ID are not sent to tenant-filtered clients. Heartbeats remove dead connections, and clients exceeding the bounded send buffer are disconnected.
 
-When `REDIS_URL` is configured, events are published on `helphone:contract-events:v1` and each server process fans them out to its local sockets. A short Redis `SET NX` marker deduplicates event IDs produced by multiple pollers. Without Redis, the relay works within one process only. `node server/tests/ws-cluster.js` opens 1,000 clients across the three URLs supplied in `WS_CLUSTER_URLS` to exercise a deployed cluster.
+When `REDIS_URL` is configured, events are published on `helphone:contract-events:v1` and each server process fans them out to its local sockets.
+
+Audit streaming (ISP-023) uses at-least-once delivery: consumer offsets live in PostgreSQL (`audit_stream_offsets`), event identity is `(ledger, tx_hash, event_index)`, and Redis Pub/Sub is only a live wakeup. Restart recovery replays from the persisted offset. `/health/ops` exposes streamer lag; sustained lag above 30 seconds raises `streamer_lag`. Redis unavailability must not be treated as durable loss — the streamer resumes from Postgres. A short Redis `SET NX` marker deduplicates event IDs produced by multiple pollers. Without Redis, the relay works within one process only. `node server/tests/ws-cluster.js` opens 1,000 clients across the three URLs supplied in `WS_CLUSTER_URLS` to exercise a deployed cluster.
 
 ## Trace propagation contract (#791)
 

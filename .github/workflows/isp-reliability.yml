@@ -1,0 +1,45 @@
+name: ISP-020–023 reliability regression
+
+on:
+  pull_request:
+    paths:
+      - "src/lib/**"
+      - "src/components/CommunityMap.jsx"
+      - "src/components/TreasuryPanel.jsx"
+      - "src/hooks/useClusteredMap.js"
+      - "server/indexer/**"
+      - "server/db/**"
+      - "contracts/**"
+      - "test/isp-*.test.js"
+      - "scripts/generate-soroban-bindings.js"
+      - "src/generated/soroban-bindings.ts"
+
+jobs:
+  unit-regression:
+    name: ISP unit regression (not a device/testnet/load proof)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx vitest run test/isp-020-map-fallback.test.js test/isp-021-cascade.test.js test/isp-022-rpc-footprint.test.js test/isp-023-indexer-db.test.js
+      - run: node scripts/check-soroban-bindings.js
+
+  device-lab:
+    name: Low-end Android device lab (infrastructure-dependent)
+    runs-on: ubuntu-latest
+    if: ${{ secrets.BROWSERSTACK_USERNAME != '' && secrets.BROWSERSTACK_ACCESS_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "BrowserStack credentials present; execute tests/e2e/map-fallback.spec.ts on Mali/Adreno profiles in the follow-up verification stage."
+
+  load-harness:
+    name: Indexer load harness (infrastructure-dependent)
+    runs-on: ubuntu-latest
+    if: ${{ env.INDEXER_LOAD_HARNESS == '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "Sustained 500 events/s for 30 minutes requires a provisioned Postgres/Redis environment. Targets are not asserted here."
