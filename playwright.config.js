@@ -53,13 +53,19 @@ export default defineConfig({
     // larger timeout and would make the default suite crawl.
     {
       name: 'chromium',
-      testIgnore: [/throttling\.spec\.ts/, /layout\.spec\.ts/, /perf-budget\.spec\.ts/],
+      testIgnore: [/throttling\.spec\.ts/, /layout\.spec\.ts/, /perf-budget\.spec\.ts/, /map-fallback\.spec\.ts/],
       use: { browserName: 'chromium' },
     },
     {
       name: 'throttling',
       testMatch: /throttling\.spec\.ts/,
       timeout: 180_000,
+      use: { browserName: 'chromium' },
+    },
+    {
+      name: 'map-fallback',
+      testMatch: /map-fallback\.spec\.ts/,
+      timeout: 120_000,
       use: { browserName: 'chromium' },
     },
     // ── Synthetic monitoring: same specs, two profiles ────────────

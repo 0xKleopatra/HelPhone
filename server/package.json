@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node index.js",
+    "start": "node --experimental-strip-types index.ts",
     "build": "node -e \"process.exit(0)\"",
     "test": "node --test *.test.js",
     "audit:deps": "node ../scripts/audit-deps.js --lock server/package-lock.json --no-write",

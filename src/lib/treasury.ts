@@ -17,6 +17,30 @@ export function toAmount(val: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+export const DEFAULT_RESOURCE_FEE_MULTIPLIER = 1.15;
+
+/** Dynamic inclusion+resource fee from simulation.minResourceFee. */
+export function estimateTreasuryResourceFee({
+  minResourceFee,
+  inclusionFee = 100,
+  multiplier = Number(typeof process !== "undefined" ? process.env?.SOROBAN_FEE_MULTIPLIER : undefined) || DEFAULT_RESOURCE_FEE_MULTIPLIER,
+  maxFeeStroops = 1_000_000,
+  restoreMinResourceFee = 0,
+}: {
+  minResourceFee?: number | string | null;
+  inclusionFee?: number;
+  multiplier?: number;
+  maxFeeStroops?: number;
+  restoreMinResourceFee?: number | string | null;
+}): number {
+  const resource = Number(minResourceFee ?? 0);
+  const restore = Number(restoreMinResourceFee ?? 0);
+  if (![resource, restore, inclusionFee, multiplier].every((n) => Number.isFinite(n) && n >= 0)) {
+    return Math.min(maxFeeStroops, Math.ceil(inclusionFee * DEFAULT_RESOURCE_FEE_MULTIPLIER));
+  }
+  return Math.min(maxFeeStroops, Math.max(inclusionFee, Math.ceil((inclusionFee + resource + restore) * multiplier)));
+}
+
 export function formatStroops(value: number, digits = 2): string {
   if (!Number.isFinite(value)) return "∞";
   return (value / STROOPS).toFixed(digits);

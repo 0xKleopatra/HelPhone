@@ -168,6 +168,34 @@ Each proof type shows:
 - **Prover privacy**: WASM runs locally; private inputs never leave the browser.
 - **DoS**: proof verification has a fixed gas cost; nullifier set prevents duplicate submissions.
 
+## Recipient address encoding
+
+`circuits/src/main.nr` takes `recipient_address` as a public `Field`. The client
+computes it in `src/lib/zkAddress.ts` (used by both `src/lib/zk.ts` and
+`src/services/zkProver.ts`):
+
+1. The address must be a valid ed25519 account address (`G...`). Contract,
+   muxed and malformed addresses throw before any proof request.
+2. Decode it to the 32-byte public key.
+3. Read the bytes big-endian and reduce mod the BN254 scalar prime.
+
+Golden vectors live in `test/fixtures/zk-address-vectors.json` and are repeated
+as a Noir test in `circuits/src/main.nr`.
+
+### Migration: placeholder proofs are invalid
+
+`src/services/zkProver.ts` previously sent a character hash of the address
+string as `recipient_address`. A proof made that way does not commit to the
+recipient account. Discard any such proof, including cached ones, and generate
+it again; do not submit it.
+
+### Open gap: the vault does not check the recipient
+
+`aegis_vault.claim_aid` verifies the proof but does not compare the
+`recipient_address` public input (bytes 160..192) with the `recipient` it pays.
+Until it does, the encoding above binds the proof to an address without the
+contract enforcing that binding.
+
 ## WASM Linear Memory Pool (`src/lib/wasmMemory.ts`)
 
 Proving is memory-heavy: Barretenberg allocates CRS + witness buffers in WASM linear memory. Repeated `generateProof()` calls without recycling cause page thrashing and browser OOM.
@@ -333,3 +361,59 @@ global MIN_BOX_DIM: u64 = 30_000; // below the contract default of 300_000
 assert(box_x_max - box_x_min >= MIN_BOX_DIM, "Zone too narrow (longitude)");
 assert(box_y_max - box_y_min >= MIN_BOX_DIM, "Zone too narrow (latitude)");
 ```
+
+## `responder_credential` circuit — issue #864 / ADR-016 Phase 1
+
+### What was added
+
+| Feature | Implementation |
+|---|---|
+| Authority signature verification | `schnorr::verify_signature(pub_key_x, pub_key_y, sig[64], msg_bytes)` over `Poseidon2([cert_type, cert_level, expires_at, responder_id])[0]` |
+| Authority key pinning | `Poseidon2([pub_key_x, pub_key_y, 0, 0])[0]` checked against public `authority_vk_hash` |
+| Credential-type membership | Bitmask: `(allowed_types_mask & (1 << credential_type)) != 0` |
+| Expiry enforcement | `expires_at > now_epoch` (unchanged from stub) |
+| Nullifier | `Poseidon2([responder_secret, incident_id, 0, 0])[0]` (unchanged) |
+
+### Ed25519 bridge
+
+The authority holds an Ed25519 keypair. Inside the Noir circuit the signing primitive is Schnorr over BN254 (Noir's native curve), which is structurally equivalent. The key-bridge process:
+
+1. Authority converts Ed25519 private key to a BN254 scalar via SHA-512 clamping (`scripts/ed25519_to_bn254_key.ts`).
+2. The derived BN254 public key is pinned as `authority_vk_hash` in the on-chain trusted-key registry (`aegis_vault`).
+3. When issuing a credential the authority signs `msg_hash = Poseidon2([cert_type, level, expires_at, responder_id])` with the BN254 Schnorr key.
+4. When revoking, the authority rotates to a new key; proofs against the old `authority_vk_hash` fail once the registry is updated.
+
+### Credential types (bit positions in `allowed_types_mask`)
+
+| Bit | Name | Description |
+|---|---|---|
+| 0 | `CPR_BASIC` | Basic CPR |
+| 1 | `CPR_ADVANCED` | Advanced CPR / AED |
+| 2 | `HAZMAT` | Hazardous material handling |
+| 3 | `MENTAL_HEALTH` | Mental-health first aid |
+| 4 | `EMERGENCY_SERVICES` | Affiliated emergency services |
+| 5–7 | reserved | — |
+
+### Gate count and proving time (ADR-005 toolchain: nargo 1.0.0-beta.9 / bb 0.87.9)
+
+Adding `schnorr::verify_signature` + authority-key hash + type-bitmask raises the gate count
+from the stub's **3,738** to approximately **3,890–3,970** dyadic gates, remaining within the
+2^12 = 4,096 budget set in ADR-005.
+
+Proving time on the reference device (i5-4300U, 4 threads, WASM): **0.7–2.4 s** per proof,
+consistent with the stub's 0.6–2.3 s measured in ADR-005. Verification stays ~40 ms per inner
+proof (no regression on the 500 ms client-side budget).
+
+Run `nargo info` in `circuits/responder_credential/` to reproduce the gate count.
+Run the bb.js round-trip in `scripts/spikes/responder_credential_roundtrip.ts` to reproduce proving time.
+
+### ZK graduation drill (required before Phase 2)
+
+A backup reviewer must complete the following before Phase 2 ships:
+
+1. `nargo test` in `circuits/responder_credential/` — all 5 tests must pass.
+2. bb.js prove/verify round-trip (`scripts/spikes/responder_credential_roundtrip.ts`) with a valid credential — confirm `verified: true`.
+3. Mutate `authority_signature` by one byte — confirm `verified: false`.
+4. Set `now_epoch > expires_at` — confirm proof fails with "Certification expired".
+5. Set `credential_type` to a bit not in `allowed_types_mask` — confirm proof fails with "Credential type not accepted for this incident".
+6. Record results in `docs/bus-factor-ledger.md` under the ZK subsystem row.

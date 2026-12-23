@@ -248,6 +248,41 @@ A compromised Mapbox CDN or adversarial proxy serving corrupted, manipulated, or
 4. **Field Fallback**:
    - When CDN upstream is untrusted, switch `CommunityMap.jsx` to offline SVG fallback mode until new tileset hashes are attested.
 
+## Chaos rehearsal record (#769, #791)
+
+Fault injection is **opt-in** (`CHAOS_ENABLED=true`) and is impossible in
+production without the explicit `CHAOS_BREAK_GLASS` value. Startup arming lives
+in `server/lib/chaosEngine.js` (`armStartupChaos`), the bulkhead shed order is
+enforced by `server/middleware/chaos.js`, and the admin controls are under
+`POST /admin/chaos/{start,abort}` with `CHAOS_ADMIN_TOKEN`.
+
+Scheduled staging runs: `.github/workflows/chaos-rehearsal.yml` (weekly
+03:00 UTC Monday + manual dispatch). The rehearsal is `node scripts/chaos-run.js`.
+
+Recorded rehearsal (generated locally, 2026-11-24):
+
+| Scenario | Faults | P0 admitted | Rescuer heartbeat | Map tiles shed | Critical lane | Integrity | Leak guard | Rollback |
+|---|---|---|---|---|---|---|---|---|
+| RED_WEDDING | Redis outage, Postgres partition detach, Stellar RPC 429 storm, CPU quota throttle | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| REDIS+POSTGRES+STELLAR | Redis outage, Postgres partition detach, Stellar RPC 429 storm | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| STELLAR+CPU | Stellar RPC 429 storm, CPU quota throttle | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+Abort criteria remain those in `docs/spikes/769-multi-fault-chaos-bulkhead-report.md`:
+`chaosEngine.abort()` clears every fault and restores the CPU quota in one
+command; a non-zero indexer gap, CRDT resurrection or live SMS/mainnet side
+effect fails the run.
+
+## Zero-downtime deploys (#758)
+
+See `docs/zero-downtime-deploy-runbook.md` for the staged cutover, manual abort
+gate and rollback procedure. Rehearsal results are appended below.
+
+| Scenario | Result | WS handoffs | Rollback |
+|---|---|---|---|
+| Healthy staged deploy | COMPLETE | 3/3 | no |
+| Failed health check | ROLLED_BACK | n/a | automatic |
+| Manual abort gate | ROLLED_BACK | n/a | automatic |
+
 ---
 
 ## Automated Fire-Drill Runbooks (#952)
@@ -259,6 +294,14 @@ A compromised Mapbox CDN or adversarial proxy serving corrupted, manipulated, or
 | `lag-spike` | 120 s (`LAG_SPIKE_MAX_SECONDS`) | `indexer_lag_ledgers<=5_and_recovered_within_sla` |
 | `pool-exhaustion` | 90 s (`POOL_EXHAUSTION_MAX_SECONDS`) | `idle_connections_recovered_and_healthcheck_200` |
 | `indexer-backfill` | 180 s (`INDEXER_BACKFILL_MAX_SECONDS`) | `cursor_parity_verified_and_zero_missing_ledgers` |
+
+### ISP-022 / ISP-023 recovery notes
+
+- RPC failover during a write: the in-flight attempt stays pinned to the simulation endpoint; a new attempt may select a healthy endpoint and must re-simulate.
+- Rent renewal: if Redis is down, renewal is deferred unless `INDEXER_RENEWER_SINGLE_INSTANCE=true` on a documented single-instance topology. Locks use `renewer:lock:<contract>` with a TTL and ownership token.
+- Missing partitions: startup validation reports the missing registry names; recreate registry rows and, if the parent table is partitioned, add the month range with `CREATE TABLE IF NOT EXISTS ... PARTITION OF`. Do not drop existing partitions.
+- Audit replay: restore `audit_stream_offsets` from backup or rewind to the last confirmed `(ledger, tx_hash, event_index)` and let idempotent sinks drop duplicates.
+- Exporter: resume from the last cursor; do not run a full-table export during the maintenance window.
 
 ```bash
 # Preview the drill plan
@@ -272,4 +315,14 @@ node scripts/record-drill-evidence.js --report artifacts/fire-drill-report.json 
 - **Graduation evidence**: `docs/evidence/fire-drills/latest.json` (referenced by `docs/bus-factor-ledger.md` during quarterly refresh).
 - **Failure tracking**: Any failed drill automatically opens a tracked remediation task in `TODO.md` (and a GitHub issue when run in `.github/workflows/fire-drill.yml`).
 
+## Verifying a snapshot before restore
 
+The server exporter writes each snapshot to a temporary file, then renames it into place with a `snapshot-<ledger>.manifest` sidecar holding the ledger sequence, entry count, SHA-256 digest and schema version.
+
+Call `verifySnapshot(dir)` from `server/indexer/exporter.ts` before restoring. Do not restore if `valid` is `false`. An exporter killed part-way can leave `*.tmp` files, which are safe to delete, or a snapshot without a matching manifest, which fails verification.
+
+Snapshots written by `scripts/export-contract-state.sh`, or before this change, have no manifest and report `missing_manifest`.
+
+## Emergency single-key halt trade-off (ADR-019)
+
+An on-call maintainer may issue a single-key `payloadType: "halt"` envelope to stop forwarding to an affected jurisdiction immediately without waiting for a 2-of-N quorum. This trades unilateral halt availability for a bounded false-positive blast radius: any single-key halt **must** be countersigned by a second maintainer key within **24 hours**, and cost-control overrides (ADR-021) cannot re-enable a halted node.

@@ -38,6 +38,22 @@ HelPhone uses PostgreSQL (via `pg`) with a hardened connection pool manager that
 | `PG_MAX_CONNECTIONS` | `20` | Hard cap |
 | `PG_IDLE_TIMEOUT_MS` | `30000` | Idle reclamation (30s) |
 | `DEBUG_POOL` | `false` | Verbose pool logs |
+| `INDEXER_MAX_QUEUE` | `1000` | Bounded ledger queue; polling pauses at capacity |
+| `POOL_PRESSURE_THRESHOLD` | `0.8` | Pause ingestion when active/max connections exceed this ratio |
+
+The runtime pool is `server/db/poolManager.ts` loaded through `server/db/connection.ts`. Pool size is not raised as part of ISP-023.
+
+## ISP-023 ingestion, partitions, export, and streaming
+
+- The indexer daemon uses a bounded in-memory ledger queue. Already-fetched ledgers are not truncated. Polling pauses on queue capacity, pool pressure, or audit-streamer lag, then resumes with jitter.
+- Events persist per ledger with one `UNNEST` insert and identity `(ledger_seq, tx_hash, event_index)`.
+- `ensureUpcomingMonthlyPartitions()` records the current month plus the next two months in `event_index_partition_registry`. When `event_index` is already a RANGE parent on `created_at`, it also issues `CREATE TABLE IF NOT EXISTS ... PARTITION OF` for those windows. Startup validation fails loudly if a required child partition or registry row is missing. Existing tables are not dropped or recreated. If `event_index` is still unpartitioned, boot logs that conversion remains a maintenance-window task.
+- Partition maintenance runs with the existing `DB_MAINTENANCE_ENABLED` scheduler and `DB_MAINTENANCE_WINDOW_START_UTC` / `END` window (default 02:00–05:00 UTC).
+- Recovery: re-run migrator startup validation, insert missing registry rows, then backfill from `indexer_cursor` without rewriting historical partitions.
+- Audit streaming persists offsets in `audit_stream_offsets`. Redis Pub/Sub remains a live notification path, not durable storage.
+- Exports use ledger-range cursor pagination and a statement timeout. Large exports should not run concurrently with maintenance-window VACUUM/REINDEX.
+
+Load targets (500 events/s, 30 minutes, p99 insert < 500 ms, streamer lag < 10 s) are **unverified** until `scripts/indexer-load-harness.mjs` is run against a provisioned database.
 
 ### Background Tasks
 
@@ -209,6 +225,17 @@ LIMIT $limit;
 
 Cursors are base64-encoded strings: `${server_seq}:${id}`.
 - Paginating across partition boundaries guarantees zero row skips and zero duplicate rows even while catch-up replay moves the replica snapshot.
+
+### Shared paginator: `server/lib/keysetPage.ts` (#1079)
+
+Every history list pages through one helper, `keysetPage()`, so cursor math and the lag tier live in one place:
+
+- **Cursor codec** — `seqIdCursorCodec` encodes/decodes the `(server_seq, id)` key and supplies the single comparator used for both sorting and the "after cursor" filter. A malformed cursor is a 400 before any connection is taken.
+- **Lag-tier resolver** — defaults to `getHistoryConn`, called on **every page**, so a walk that crosses the lag budget mid-way switches to the primary reserve or gets `209 Stale` on that page.
+- **Sources** — tried in order (e.g. Postgres `dispatch_log`, then the in-memory store); each returns up to `limit + 1` rows after the key. A `null` hands over to the next source.
+- **Row mapper** — optional; handlers shape the response body themselves, so v0 and v1 bodies stay byte-identical.
+
+A next cursor is issued only when the look-ahead row exists, so the last page never carries a cursor to an empty page. `X-Next-Cursor`, `X-Replica-Lag-Ms` and `X-As-Of-LSN` are set by the helper on every response. New history endpoints must call `keysetPage()` rather than paging by hand.
 
 ## 3. Transactional Exactly-Once Indexer (`server/indexer/exporter.ts`)
 

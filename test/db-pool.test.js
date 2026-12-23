@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { PoolManager, createPoolManager, MAX_CONNECTIONS, IDLE_TIMEOUT_MS, HEALTH_CHECK_INTERVAL_MS } from '../server/db/poolManager.js';
+import { PoolManager, createPoolManager, MAX_CONNECTIONS, IDLE_TIMEOUT_MS, HEALTH_CHECK_INTERVAL_MS } from '../server/db/poolManager.ts';
 
 describe('PostgreSQL Pool Socket Management & Idle Reclamation', () => {
   let pool;

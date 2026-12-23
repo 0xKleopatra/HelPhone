@@ -3,6 +3,10 @@
  *
  * 1. RPC health inspector & failover selector (Soroban RPC endpoints)
  * 2. Network-class estimation & per-device OTel batch tunables (ISP-032)
+ *
+ * Rendering-tier failures are not network failures. Callers must keep map
+ * capability state separate from RPC quality so a WebGPU fallback cannot be
+ * read as "no responders" or trigger an automatic zoom change.
  */
 
 import type { EndpointHealth, NetworkQuality, RpcHealthSnapshot } from '../types/index';
@@ -308,7 +312,7 @@ export function createNetworkEstimator(opts: EstimatorOptions): NetworkEstimator
 // Network-Class Estimation & Per-Device OTel Batch Tunables (ISP-032)
 // ===========================================================================
 
-export type NetworkClass = 'offline' | '2g' | '3g' | '4g';
+export type NetworkClass = 'offline' | 'ble-trickle' | '2g' | '3g' | '4g';
 
 export interface NetworkSample {
   online?: boolean;
@@ -356,6 +360,15 @@ export const NETWORK_PROFILES: Record<NetworkClass, NetworkProfile> = {
     criticalSampleRate: 1,
     outboxOnly: false,
   },
+  'ble-trickle': {
+    maxQueueSize: 120,
+    scheduledDelayMillis: 10_000,
+    maxExportBatchSize: 10,
+    normalSampleRate: 0.1,
+    heartbeatSampleRate: 0.02,
+    criticalSampleRate: 1,
+    outboxOnly: false,
+  },
   offline: {
     maxQueueSize: 100,
     scheduledDelayMillis: 0,
@@ -369,10 +382,11 @@ export const NETWORK_PROFILES: Record<NetworkClass, NetworkProfile> = {
 
 /** Pure classifier — the single source of truth for every runtime. */
 export function classifyNetwork(sample: NetworkSample = {}): NetworkClass {
+  const effective = String(sample.effectiveType || '').toLowerCase();
+  if (effective === 'ble-trickle' || effective === 'ble') return 'ble-trickle';
   if (sample.online === false) return 'offline';
   if (sample.saveData) return '2g';
 
-  const effective = String(sample.effectiveType || '').toLowerCase();
   if (effective === 'slow-2g' || effective === '2g') return '2g';
   if (effective === '3g') return '3g';
   if (effective === '4g') return '4g';

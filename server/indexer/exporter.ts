@@ -1,20 +1,131 @@
-import { fsyncSync, writeFileSync, readFileSync, existsSync, readdirSync, mkdirSync } from 'fs'
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from 'fs'
+import { createHash } from 'crypto'
 import { join } from 'path'
 import type { ContractStateSnapshot, SorobanStorageEntry } from '../../src/types/index.js'
+import { classifySorobanEntries, type SorobanCostSummary } from '../../src/lib/soroban-state-mgmt.ts'
+
+/** Sidecar written next to each snapshot and checked before a restore. */
+export interface SnapshotManifest {
+  ledgerSeq: number
+  entryCount: number
+  digest: string
+  schemaVersion: string
+  costSummary?: SorobanCostSummary
+}
+
+export interface SnapshotVerification {
+  valid: boolean
+  file: string | null
+  reason?: 'no_snapshot' | 'missing_manifest' | 'invalid_manifest' | 'digest_mismatch'
+}
+
+// Deliberately not `.json`, so loadLatestSnapshot never mistakes it for a snapshot.
+const manifestPath = (snapshotPath: string) => snapshotPath.replace(/\.json$/, '.manifest')
+
+/** Write chunks to `path`, fsync it and return the SHA-256 of the bytes written. */
+function writeDurably(path: string, chunks: Iterable<string>): string {
+  const hash = createHash('sha256')
+  const fd = openSync(path, 'w')
+  try {
+    for (const chunk of chunks) {
+      const bytes = Buffer.from(chunk, 'utf-8')
+      let offset = 0
+      while (offset < bytes.length) offset += writeSync(fd, bytes, offset)
+      hash.update(bytes)
+    }
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  return hash.digest('hex')
+}
+
+/** Serialise one entry at a time so the whole document is never one string. */
+function* snapshotChunks(snapshot: ContractStateSnapshot): Generator<string> {
+  const { entries, ...header } = snapshot
+  yield `${JSON.stringify(header).slice(0, -1)},"entries":[`
+  for (let i = 0; i < entries.length; i += 1) {
+    yield `${i === 0 ? '' : ','}\n${JSON.stringify(entries[i])}`
+  }
+  yield '\n]}\n'
+}
+
+function digestFile(path: string): string {
+  const hash = createHash('sha256')
+  const buffer = Buffer.alloc(64 * 1024)
+  const fd = openSync(path, 'r')
+  try {
+    let read = 0
+    while ((read = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, read))
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return hash.digest('hex')
+}
+
+function latestSnapshotName(outputDir: string): string | null {
+  if (!existsSync(outputDir)) return null
+  const files = readdirSync(outputDir)
+    .filter((f) => f.startsWith('snapshot-') && f.endsWith('.json'))
+    .sort()
+  return files.length === 0 ? null : files[files.length - 1]
+}
+
+/**
+ * Check a snapshot against its manifest before restoring from it. Without
+ * `file`, the newest snapshot in `outputDir` is checked.
+ */
+export function verifySnapshot(outputDir = './snapshots', file?: string): SnapshotVerification {
+  const name = file ?? latestSnapshotName(outputDir)
+  if (!name || !existsSync(join(outputDir, name))) {
+    return { valid: false, file: name, reason: 'no_snapshot' }
+  }
+  const snapshotPath = join(outputDir, name)
+  if (!existsSync(manifestPath(snapshotPath))) {
+    return { valid: false, file: name, reason: 'missing_manifest' }
+  }
+  let manifest: SnapshotManifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath(snapshotPath), 'utf-8'))
+  } catch {
+    return { valid: false, file: name, reason: 'invalid_manifest' }
+  }
+  if (digestFile(snapshotPath) !== manifest?.digest) {
+    return { valid: false, file: name, reason: 'digest_mismatch' }
+  }
+  return { valid: true, file: name }
+}
 
 export class SorobanStateExporter {
   private contractId: string
   private rpcUrl: string
   private outputDir: string
+  private rentBudgetUnits: number
 
   constructor(
     contractId = process.env.CONTRACT_ID || 'CC325F37QW7N2F5M3QGHL4A4O7J2K9L0M1N2O3P4Q5R6S7T8U9V0',
     rpcUrl = process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org',
-    outputDir = './snapshots'
+    outputDir = './snapshots',
+    rentBudgetUnits = Number(process.env.SOROBAN_RENT_BUDGET_UNITS || 0)
   ) {
     this.contractId = contractId
     this.rpcUrl = rpcUrl
     this.outputDir = outputDir
+    this.rentBudgetUnits = Number.isFinite(rentBudgetUnits) ? rentBudgetUnits : 0
   }
 
   public async fetchLatestLedgerSequence(): Promise<number> {
@@ -90,6 +201,10 @@ export class SorobanStateExporter {
   public async exportState(): Promise<ContractStateSnapshot> {
     const ledgerSequence = await this.fetchLatestLedgerSequence()
     const entries = await this.dumpStorageEntries(ledgerSequence)
+    const costSummary = classifySorobanEntries(entries, {
+      currentLedger: ledgerSequence,
+      rentBudgetUnits: this.rentBudgetUnits > 0 ? this.rentBudgetUnits : undefined,
+    })
 
     const snapshot: ContractStateSnapshot = {
       ledgerSequence,
@@ -101,19 +216,38 @@ export class SorobanStateExporter {
         totalEntries: entries.length,
         networkPassphrase: 'Test SDF Network ; September 2015',
         rpcUrl: this.rpcUrl,
+        costSummary,
       },
-    }
+    } as ContractStateSnapshot
 
-    this.saveSnapshot(snapshot)
+    this.saveSnapshot(snapshot, costSummary)
     return snapshot
   }
 
-  public saveSnapshot(snapshot: ContractStateSnapshot): string {
+  public saveSnapshot(snapshot: ContractStateSnapshot, costSummary?: SorobanCostSummary): string {
     if (!existsSync(this.outputDir)) {
       mkdirSync(this.outputDir, { recursive: true })
     }
     const filePath = join(this.outputDir, `snapshot-${snapshot.ledgerSequence}.json`)
-    writeFileSync(filePath, JSON.stringify(snapshot, null, 2), 'utf-8')
+    const tmpSnapshot = `${filePath}.${process.pid}.tmp`
+    const tmpManifest = `${manifestPath(filePath)}.${process.pid}.tmp`
+    try {
+      const summary = costSummary ?? (snapshot as any).metadata?.costSummary
+      const manifest: SnapshotManifest = {
+        ledgerSeq: snapshot.ledgerSequence,
+        entryCount: snapshot.entries.length,
+        digest: writeDurably(tmpSnapshot, snapshotChunks(snapshot)),
+        schemaVersion: snapshot.metadata.exporterVersion,
+        ...(summary ? { costSummary: summary } : {}),
+      }
+      writeDurably(tmpManifest, [JSON.stringify(manifest)])
+      // Snapshot first: if we die between the renames, verification fails closed.
+      renameSync(tmpSnapshot, filePath)
+      renameSync(tmpManifest, manifestPath(filePath))
+    } finally {
+      rmSync(tmpSnapshot, { force: true })
+      rmSync(tmpManifest, { force: true })
+    }
     return filePath
   }
 
@@ -136,13 +270,9 @@ export async function exportContractState(
 }
 
 export function loadLatestSnapshot(outputDir = './snapshots'): ContractStateSnapshot | null {
-  if (!existsSync(outputDir)) return null
-  const files = readdirSync(outputDir)
-    .filter((f) => f.startsWith('snapshot-') && f.endsWith('.json'))
-    .sort()
-
-  if (files.length === 0) return null
-  const latestFile = join(outputDir, files[files.length - 1])
+  const latest = latestSnapshotName(outputDir)
+  if (!latest) return null
+  const latestFile = join(outputDir, latest)
   const content = readFileSync(latestFile, 'utf-8')
   return JSON.parse(content) as ContractStateSnapshot
 }
@@ -424,6 +554,108 @@ export async function projectCheckpointCommitted(
  * to '0/0' so the subscriber restarts from the beginning of the WAL stream
  * for that sequence range.
  */
+export interface EventExportCursor {
+  ledger: number;
+  txHash: string;
+  eventIndex: number;
+}
+
+export function encodeExportCursor(cursor: EventExportCursor): string {
+  return Buffer.from(`${cursor.ledger}:${cursor.txHash}:${cursor.eventIndex}`).toString('base64url');
+}
+
+export function decodeExportCursor(raw: string | null | undefined): EventExportCursor | null {
+  if (!raw) return null;
+  try {
+    const [ledger, txHash, eventIndex] = Buffer.from(raw, 'base64url').toString('utf8').split(':');
+    const parsed = { ledger: Number(ledger), txHash, eventIndex: Number(eventIndex) };
+    if (!Number.isFinite(parsed.ledger) || !parsed.txHash || !Number.isInteger(parsed.eventIndex)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Partition-aware, cursor-paginated event export. Avoids full-table scans and
+ * uses a bounded statement timeout so live inserts are not blocked.
+ */
+export async function exportEventIndexPage(
+  client: QueryRunner,
+  opts: {
+    fromLedger: number;
+    toLedger: number;
+    limit?: number;
+    cursor?: EventExportCursor | null;
+    statementTimeoutMs?: number;
+  },
+): Promise<{ rows: unknown[]; nextCursor: string | null }> {
+  const limit = Math.min(1000, Math.max(1, opts.limit ?? 250));
+  const timeout = Math.max(1000, opts.statementTimeoutMs ?? 15_000);
+  const run = async (dedicated: QueryRunner) => {
+    await dedicated.query("BEGIN");
+    try {
+      await dedicated.query(`SET LOCAL statement_timeout = ${timeout}`);
+      const params: unknown[] = [opts.fromLedger, opts.toLedger];
+      let sql = `
+    SELECT ledger_seq, tx_hash, event_index, contract_id, event_type, topics, data, created_at
+    FROM event_index
+    WHERE ledger_seq >= $1 AND ledger_seq <= $2
+  `;
+      if (opts.cursor) {
+        sql += ` AND (ledger_seq, tx_hash, event_index) > ($3, $4, $5)`;
+        params.push(opts.cursor.ledger, opts.cursor.txHash, opts.cursor.eventIndex);
+      }
+      sql += ` ORDER BY ledger_seq ASC, tx_hash ASC, event_index ASC LIMIT $${params.length + 1}`;
+      params.push(limit);
+      const result = await dedicated.query(sql, params);
+      await dedicated.query("COMMIT");
+      const rows = result.rows ?? [];
+      const last = rows[rows.length - 1] as { ledger_seq?: number; tx_hash?: string; event_index?: number } | undefined;
+      return {
+        rows,
+        nextCursor: last
+          ? encodeExportCursor({
+              ledger: Number(last.ledger_seq),
+              txHash: String(last.tx_hash),
+              eventIndex: Number(last.event_index),
+            })
+          : null,
+      };
+    } catch (err) {
+      try {
+        await dedicated.query("ROLLBACK");
+      } catch {
+        // keep original error
+      }
+      throw err;
+    }
+  };
+
+  const pool = client as QueryRunner & {
+    acquire?: () => Promise<QueryRunner>;
+    release?: (dedicated: QueryRunner) => void;
+  };
+  if (typeof pool.acquire === "function" && typeof pool.release === "function") {
+    const dedicated = await pool.acquire();
+    try {
+      return await run(dedicated);
+    } finally {
+      pool.release(dedicated);
+    }
+  }
+  return run(client);
+}
+
+export function isInsideMaintenanceWindow(
+  now = new Date(),
+  startHour = Number(process.env.DB_MAINTENANCE_WINDOW_START_UTC ?? 2),
+  endHour = Number(process.env.DB_MAINTENANCE_WINDOW_END_UTC ?? 5),
+): boolean {
+  const hour = now.getUTCHours();
+  return hour >= startHour && hour < endHour;
+}
+
 export async function rewindCheckpointWatermark(
   client: QueryRunner,
   targetSeq: number,

@@ -4,7 +4,7 @@
 // Compares:
 //   1. GraphQL SDL: server/graphql/schema.graphql
 //   2. OpenAPI spec: swagger.json
-//   3. Zod REST schemas: server/routes/dispatch.ts, server/routes/sync.ts
+//   3. Zod REST schemas: server/schemas/*.ts (#1078 — one module per resource)
 //
 // Classifies differences against config/schema-contract-baseline.json as:
 //   - breaking (fails CI): removed enum/field/operation, tightened optional->required,
@@ -124,20 +124,30 @@ export function parseOpenApiContract(spec) {
 /**
  * Extract the unified three-way contract snapshot from GraphQL, OpenAPI, and Zod.
  */
-export function extractThreeWaySnapshot({ graphqlSdl, swaggerSpec, dispatchSource, syncSource }) {
+export function extractThreeWaySnapshot({ graphqlSdl, swaggerSpec, zodSources = [], dispatchSource, syncSource }) {
   const graphql = parseGraphQLContract(graphqlSdl);
   const openapi = parseOpenApiContract(swaggerSpec);
-  const zodDispatch = parseZodSchemas(dispatchSource);
-  const zodSync = parseZodSchemas(syncSource);
+  // `dispatchSource` / `syncSource` are the pre-#1078 inputs, kept for callers
+  // that still pass route files directly.
+  const sources = [...zodSources, dispatchSource, syncSource].filter((s) => typeof s === "string");
+  const zod = { enums: {}, objects: {} };
+  for (const source of sources) {
+    const parsed = parseZodSchemas(source);
+    Object.assign(zod.enums, parsed.enums);
+    Object.assign(zod.objects, parsed.objects);
+  }
 
-  return {
-    graphql,
-    openapi,
-    zod: {
-      enums: { ...zodDispatch.enums, ...zodSync.enums },
-      objects: { ...zodDispatch.objects, ...zodSync.objects },
-    },
-  };
+  return { graphql, openapi, zod };
+}
+
+/** Source text of every Zod schema module in server/schemas/ (#1078), in stable order. */
+export function readZodSchemaSources(root = REPO_ROOT) {
+  const dir = path.resolve(root, "server/schemas");
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts"))
+    .sort()
+    .map((f) => fs.readFileSync(path.join(dir, f), "utf8"));
 }
 
 /**
@@ -335,15 +345,12 @@ function main() {
   const args = process.argv.slice(2);
   const graphqlPath = path.resolve(REPO_ROOT, "server/graphql/schema.graphql");
   const swaggerPath = path.resolve(REPO_ROOT, "swagger.json");
-  const dispatchPath = path.resolve(REPO_ROOT, "server/routes/dispatch.ts");
-  const syncPath = path.resolve(REPO_ROOT, "server/routes/sync.ts");
   const baselinePath = path.resolve(REPO_ROOT, "config/schema-contract-baseline.json");
 
   const current = extractThreeWaySnapshot({
     graphqlSdl: fs.readFileSync(graphqlPath, "utf8"),
     swaggerSpec: JSON.parse(fs.readFileSync(swaggerPath, "utf8")),
-    dispatchSource: fs.readFileSync(dispatchPath, "utf8"),
-    syncSource: fs.readFileSync(syncPath, "utf8"),
+    zodSources: readZodSchemaSources(),
   });
 
   if (args.includes("--update")) {

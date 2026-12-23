@@ -1,7 +1,8 @@
 import morgan from 'morgan'
 import type { Request, Response, NextFunction, RequestHandler } from 'express'
-import { getPool } from '../db/connection.js'
+import { getPool } from '../db/connection.ts'
 import { redactUrl } from '../lib/redact.js'
+import { isJurisdictionApproved, type JurisdictionSignoffArtefact } from '../lib/jurisdictionGate.ts'
 
 // Never log raw query strings: phone/lat/lng travel in them (#792).
 morgan.token('redacted-url', (req) => redactUrl((req as Request).originalUrl || req.url))
@@ -30,11 +31,19 @@ export const requestLogger: RequestHandler = morgan(
 export interface LoggerOptions {
   includePoolStats?: boolean;
   slowThresholdMs?: number;
+  jurisdictionArtefact?: JurisdictionSignoffArtefact | null;
 }
 
 export function logger(opts: LoggerOptions = {}) {
   const slowThreshold = opts.slowThresholdMs ?? 1000;
+  const collectionAllowed =
+    opts.jurisdictionArtefact === undefined
+      ? true
+      : isJurisdictionApproved(opts.jurisdictionArtefact) && opts.jurisdictionArtefact.ipLoggingEnabled;
   return (req: Request, res: Response, next: NextFunction) => {
+    if (!collectionAllowed) {
+      return next();
+    }
     const start = Date.now();
     const { method, originalUrl } = req;
     const traceparent = req.get('traceparent');

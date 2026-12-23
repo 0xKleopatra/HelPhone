@@ -17,8 +17,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import express from 'express'
 import type { NextFunction, Request, Response, Router } from 'express'
-import { getRedis } from '../lib/redis.js'
-import type { RedisHashClient } from '../lib/redis.js'
+import { getRedis } from '../lib/redis.ts'
+import type { RedisHashClient } from '../lib/redis.ts'
 
 export const SUBNETS_KEY = 'whitelist:subnets'
 export const API_KEYS_KEY = 'whitelist:api-keys'

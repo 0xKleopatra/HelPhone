@@ -2,15 +2,27 @@ let workerInstance = null;
 let messageIdCounter = 0;
 const pendingMessages = new Map();
 
+const COMPLETION_ACTIONS = new Set([
+  "warmProverComplete",
+  "initHumanityComplete",
+  "isProverReadyResult",
+  "warmFastPathComplete",
+  "fastPathComplete",
+  "configureComplete",
+]);
+
 function getOrCreateWorker() {
   if (workerInstance) return workerInstance;
 
-  workerInstance = new Worker(new URL("../workers/zk-worker.js", import.meta.url), {
-    type: "module",
-  });
+  workerInstance = new Worker(
+    new URL("../workers/zk-worker.js", import.meta.url),
+    {
+      type: "module",
+    },
+  );
 
   workerInstance.onmessage = (event) => {
-    const { id, action, message, error, ready, success } = event.data;
+    const { id, action, message, error, ready, success, result } = event.data;
     const pending = pendingMessages.get(id);
 
     if (pending) {
@@ -19,12 +31,8 @@ function getOrCreateWorker() {
       } else if (action === "error") {
         pending.reject(new Error(error));
         pendingMessages.delete(id);
-      } else if (
-        action === "warmProverComplete" ||
-        action === "initHumanityComplete" ||
-        action === "isProverReadyResult"
-      ) {
-        pending.resolve({ ready, success });
+      } else if (COMPLETION_ACTIONS.has(action)) {
+        pending.resolve({ ready, success, result });
         pendingMessages.delete(id);
       }
     }
@@ -65,6 +73,66 @@ export function initHumanityAsync(onLog = () => {}) {
     const id = ++messageIdCounter;
     pendingMessages.set(id, { resolve, reject, onLog });
     worker.postMessage({ id, action: "initHumanity" });
+  });
+}
+
+/**
+ * Warm the fast-path prover (load circuit, compile/instantiate backend, cache
+ * the keccak verification key) inside the worker.
+ */
+export function warmFastPathAsync({ threads, onLog = () => {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const worker = getOrCreateWorker();
+    const id = ++messageIdCounter;
+    pendingMessages.set(id, {
+      resolve: (data) => resolve(data.result ?? null),
+      reject,
+      onLog,
+    });
+    worker.postMessage({ id, action: "warmFastPath", payload: { threads } });
+  });
+}
+
+/**
+ * Prove and verify a fast-path bundle inside the worker. The returned result
+ * includes the commitment-anchored bundle plus phase timings; background
+ * aggregation stays off this critical path.
+ */
+export function proveFastPathAsync({
+  instances,
+  deadlineMs,
+  threads,
+  onLog = () => {},
+} = {}) {
+  return new Promise((resolve, reject) => {
+    const worker = getOrCreateWorker();
+    const id = ++messageIdCounter;
+    pendingMessages.set(id, {
+      resolve: (data) => resolve(data.result ?? null),
+      reject,
+      onLog,
+    });
+    worker.postMessage({
+      id,
+      action: "proveFastPath",
+      payload: { instances, deadlineMs, threads },
+    });
+  });
+}
+
+export function configureWorkerAsync({ threads } = {}) {
+  return new Promise((resolve, reject) => {
+    const worker = getOrCreateWorker();
+    const id = ++messageIdCounter;
+    pendingMessages.set(id, {
+      resolve: (data) =>
+        resolve({
+          success: data.success,
+          threads: data.result?.threads ?? data.threads,
+        }),
+      reject,
+    });
+    worker.postMessage({ id, action: "configure", payload: { threads } });
   });
 }
 

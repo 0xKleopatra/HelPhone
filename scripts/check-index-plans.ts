@@ -1,5 +1,5 @@
 import { Client } from 'pg';
-import { verifyIndexUsage } from '../server/db/indexOptimizer.js';
+import { verifyIndexUsage } from '../server/db/indexOptimizer.ts';
 
 const client = new Client({ connectionString: process.env.DATABASE_URL });
 const searches = [

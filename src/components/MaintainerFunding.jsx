@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getMaintainerFunding } from "../lib/contract";
-
-const STROOPS = 10_000_000;
+import { formatStroopsFloor } from "../lib/treasuryMath";
 
 export default function MaintainerFunding() {
   const { t } = useTranslation("common");
@@ -42,7 +41,7 @@ export default function MaintainerFunding() {
         ? t("footer.maintainerFunding", {
             bps: Number(stats.fee_bps) / 100,
             count: Number(stats.maintainers),
-            paid: (Number(stats.total_disbursed) / STROOPS).toLocaleString(),
+            paid: Number(formatStroopsFloor(stats.total_disbursed, 3)).toLocaleString(),
           })
         : t("footer.maintainerFundingPending")}
     </span>

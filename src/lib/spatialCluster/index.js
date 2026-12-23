@@ -35,9 +35,17 @@ const defaultFactories = {
  * @param {ReturnType<import('./gridParams.js').createGridParams>} params
  * @param {{ preferred?: string, factories?: Partial<typeof defaultFactories> }} [options]
  */
-export async function createClusterer(params, { preferred = "webgpu", factories = {} } = {}) {
+export async function createClusterer(params, { preferred = "webgpu", factories = {}, capabilities } = {}) {
   const fallbackReasons = [];
-  for (const backend of fallbackChain(preferred)) {
+  let chain = fallbackChain(preferred);
+  if (capabilities) {
+    // Select exactly one accelerated clustering backend before initialization.
+    if (!capabilities.webgpuOperational) chain = chain.filter((b) => b !== "webgpu");
+    if (!capabilities.workerOk) chain = chain.filter((b) => b !== "worker");
+    if (capabilities.constrainedDevice) chain = chain.filter((b) => b !== "webgpu");
+    if (chain.length === 0) chain = ["cpu"];
+  }
+  for (const backend of chain) {
     const factory = factories[backend] ?? defaultFactories[backend];
     try {
       const clusterer = await factory(params);

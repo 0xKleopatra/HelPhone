@@ -90,11 +90,26 @@ export default defineConfig(({ mode }) => ({
         globIgnores: ["**/node_modules/**/*", "dist/stats.html", "**/security-surface-report.json"],
         // Raise limit to 10MB to accommodate Barretenberg WASM/JS bundles
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+        // ISP-019 (#688): with `strategies: "injectManifest"` this list is NOT
+        // applied — src/service-worker.js owns runtime caching. It is kept in
+        // step with the SW so the two never describe different policies:
+        // versioned road network (network-first manifest, one cache per
+        // version) and network-first /data JSON.
         runtimeCaching: [
           {
-            urlPattern: /\/data\/road-network\.(json|bin)$/,
+            urlPattern: /\/data\/road-network\.manifest\.json$/,
+            handler: "NetworkFirst",
+            options: { cacheName: "helphone-map-meta-v1" },
+          },
+          {
+            urlPattern: /\/data\/road-network\.v\d+\.(json|bin)$/,
             handler: "CacheFirst",
-            options: { cacheName: "road-network-v1" },
+            options: { cacheName: "road-network-versioned" },
+          },
+          {
+            urlPattern: /\/data\/[^/]+\.json$/,
+            handler: "NetworkFirst",
+            options: { cacheName: "helphone-v1" },
           },
           {
             urlPattern: /^https:\/\/api\.mapbox\.com\/.*/i,
@@ -272,7 +287,8 @@ export default defineConfig(({ mode }) => ({
       timeout: 5000,
     },
     proxy: {
-      "/zk": {
+      // Do not shadow the static PWA shards at /zk-assets/ (ISP-002).
+      "^/zk/(?:health|prove|aggregate(?:/[^/]+)?)$": {
         target: "http://127.0.0.1:3001",
         changeOrigin: true,
       },

@@ -11,8 +11,13 @@ services:
     # strict, packet-capturing gate (.github/workflows/ci.yml).
     buildCommand: bash scripts/monitor-build-egress.sh --allow-no-capture --log-dir /tmp/build-egress -- npm ci --ignore-scripts
     startCommand: npm run server
-    healthCheckPath: /health
-    autoDeploy: true
+    # /healthz is liveness; /readyz is the zero-downtime traffic gate
+    # (migrations applied + indexer lag within DEPLOY_MAX_INDEXER_LAG).
+    healthCheckPath: /healthz
+    # The release workflow (.github/workflows/zero-downtime-deploy.yml) drives
+    # drain → deploy → health → cutover → rollback; set autoDeploy false when
+    # the staged workflow owns cutover so two paths never race.
+    autoDeploy: false
     envVars:
       - key: NODE_VERSION
         value: "22"
@@ -31,6 +36,18 @@ services:
       - key: CONTRACT_ID
         value: fromEnv
         sync: false
+      - key: HELPHONE_DAO_CONTRACT_ID
+        sync: false
+      - key: AEGIS_VAULT_ID
+        sync: false
+      - key: EMERGENCY_VAULT_ID
+        sync: false
+      - key: MAINTAINER_VAULT_ID
+        sync: false
+      - key: INDEXER_MAX_QUEUE
+        value: "1000"
+      - key: POOL_PRESSURE_THRESHOLD
+        value: "0.8"
       - key: STELLAR_NETWORK
         value: fromEnv
         sync: false
@@ -44,6 +61,16 @@ services:
       # Protect GET /metrics when the backend is exposed to the public internet.
       - key: METRICS_BEARER_TOKEN
         sync: false
+      # Zero-downtime deploy gates (#758): /readyz stays 503 until migrations
+      # are applied and the indexer is within this many ledgers of the head.
+      - key: DEPLOY_MAX_INDEXER_LAG
+        value: "50"
+      # SIGTERM drain deadline for WS clients (DEPLOY_DRAIN + resumeSeq).
+      - key: DEPLOY_DRAIN_TIMEOUT_MS
+        value: "15000"
+      # Set by the release workflow to enable the manual pre-cutover abort gate.
+      - key: DEPLOY_ABORT_GATE
+        value: "false"
       - key: WHITELIST_ADMIN_TOKEN
         sync: false
       # Number of proxy hops in front of the app so req.ip is the real client.
@@ -99,6 +126,18 @@ services:
       - key: CONTRACT_ID
         value: fromEnv
         sync: false
+      - key: HELPHONE_DAO_CONTRACT_ID
+        sync: false
+      - key: AEGIS_VAULT_ID
+        sync: false
+      - key: EMERGENCY_VAULT_ID
+        sync: false
+      - key: MAINTAINER_VAULT_ID
+        sync: false
+      - key: INDEXER_MAX_QUEUE
+        value: "1000"
+      - key: POOL_PRESSURE_THRESHOLD
+        value: "0.8"
       - key: STELLAR_NETWORK
         value: fromEnv
         sync: false

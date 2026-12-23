@@ -37,6 +37,8 @@ const Kiosk = lazy(loadKiosk);
 const ClusterLab = lazy(() => import("./components/WebGPUMap"));
 // Telemetry lab: backpressure drop ledger & binary decode benchmark (ADR-014 / ISP-032).
 const TelemetryLab = lazy(() => import("./components/TelemetryLab"));
+// ADR-022 calibration dashboard (this PR).
+const CalibrationDashboard = lazy(() => import("./pages/CalibrationDashboard"));
 
 function RouteFallback() {
   return (
@@ -104,6 +106,7 @@ function render() {
                 <Route path="/lab/cluster-bench" element={<ClusterLab />} />
                 <Route path="/lab/telemetry" element={<TelemetryLab />} />
                 <Route path="/lab/telemetry-bench" element={<TelemetryLab />} />
+                <Route path="/lab/eta-calibration" element={<CalibrationDashboard />} />
               </Routes>
             </Suspense>
           </BrowserRouter>
@@ -125,3 +128,14 @@ i18nReady.then(render).catch(() => {
   // Translation load failed (e.g. offline) — render anyway with fallback keys.
   render();
 });
+
+// #605 / ISP-002: warm and verify the sharded aegis artifacts in the
+// background so the first prove only pays WASM compile, not network download.
+// Failure is non-fatal (e.g. assets absent in a bare test build).
+if (typeof window !== "undefined") {
+  window.setTimeout(() => {
+    import("./lib/zkDispatch.js")
+      .then(({ precompileZkAssets }) => precompileZkAssets({ baseUrl: "/zk-assets" }))
+      .catch(() => {});
+  }, 1500);
+}

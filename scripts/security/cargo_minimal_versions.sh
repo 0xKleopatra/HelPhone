@@ -19,9 +19,8 @@ CHECK_ONLY=0
 # exist in this repo; the live manifests are collected below.)
 mapfile -t MANIFESTS < <(
   for m in \
-    "$REPO_ROOT/contracts/"*/Cargo.toml \
-    "$REPO_ROOT/contract/Cargo.toml" \
-    "$REPO_ROOT/contract/contracts/"*/Cargo.toml; do
+    "$REPO_ROOT/contracts/"*/Cargo.toml; do
+    # ADR-029: contract/Cargo.toml is the retired legacy workspace; excluded from audit.
     [[ -f "$m" ]] && echo "$m"
   done | sort -u
 )
@@ -68,17 +67,11 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
 fi
 
 # 2. Minimal-versions resolution + build per workspace root.
-# Workspaces: contracts/* are standalone packages; contract/ is a workspace.
+# ADR-029: contract/ is the retired legacy workspace; only contracts/* are built.
 declare -A ROOTS=()
 for manifest in "${MANIFESTS[@]}"; do
   dir="$(dirname "$manifest")"
-  if [[ "$manifest" == "$REPO_ROOT/contract/Cargo.toml" ]]; then
-    ROOTS["$dir"]=1
-  elif [[ "$manifest" == "$REPO_ROOT/contract/contracts/"* ]]; then
-    continue # covered by the contract/ workspace root
-  else
-    ROOTS["$dir"]=1
-  fi
+  ROOTS["$dir"]=1
 done
 
 if ! rustup toolchain list 2>/dev/null | grep -q nightly; then
@@ -91,12 +84,8 @@ for root in $(printf '%s\n' "${!ROOTS[@]}" | sort); do
   echo "== minimal-versions build: $root =="
   tmp="$(mktemp -d)"
   cp -r "$root"/Cargo.toml "$root"/src "$tmp"/ 2>/dev/null
-  # Preserve workspace layout for contract/
+  # ADR-029: contract/ workspace layout preserved only until physical removal (2027-Q2).
   [[ -f "$root/Cargo.lock" ]] && cp "$root/Cargo.lock" "$tmp"/ || true
-  if [[ "$root" == "$REPO_ROOT/contract" ]]; then
-    mkdir -p "$tmp/contracts"
-    cp -r "$root"/contracts/* "$tmp/contracts"/
-  fi
   status=0
   (
     cd "$tmp"

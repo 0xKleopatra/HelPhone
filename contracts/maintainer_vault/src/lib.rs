@@ -24,6 +24,8 @@ pub enum VaultError {
     InvalidAmount = 2,
     InvalidWeight = 3,
     NotRegistered = 4,
+    NotAdmin = 5,
+    Overflow = 6,
 }
 
 #[contracttype]
@@ -45,6 +47,14 @@ pub struct MaintainerRegisteredEvent<'a> {
 pub struct MaintainerRemovedEvent<'a> {
     #[topic]
     pub package_hash: &'a BytesN<32>,
+}
+
+#[contractevent(topics = ["maintainer_fee_collected"], data_format = "map")]
+pub struct MaintainerFeeCollectedEvent<'a> {
+    #[topic]
+    pub payer: &'a Address,
+    pub gross_amount: &'a i128,
+    pub fee: &'a i128,
 }
 
 #[contractevent(topics = ["maintainer_payout"], data_format = "map")]
@@ -115,6 +125,30 @@ impl MaintainerVault {
         s.set(&key_fee(), &fee_bps);
     }
 
+    pub fn get_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&key_admin())
+    }
+
+    pub fn transfer_admin(
+        env: Env,
+        current_admin: Address,
+        new_admin: Address,
+    ) -> Result<(), VaultError> {
+        let stored = admin(&env);
+        if current_admin != stored {
+            return Err(VaultError::NotAdmin);
+        }
+        current_admin.require_auth();
+        env.storage().instance().set(&key_admin(), &new_admin);
+        Ok(())
+    }
+
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), VaultError> {
+        admin(&env).require_auth();
+        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        Ok(())
+    }
+
     pub fn set_fee_bps(env: Env, fee_bps: u32) -> Result<(), VaultError> {
         admin(&env).require_auth();
         check_fee(fee_bps)?;
@@ -159,15 +193,26 @@ impl MaintainerVault {
         registry(&env).keys()
     }
 
-    /// Pull `fee_bps` of `gross_amount` from `payer` into the maintainer pool.
-    /// Returns the fee actually collected.
-    pub fn collect_fee(env: Env, payer: Address, gross_amount: i128) -> Result<i128, VaultError> {
-        payer.require_auth();
+    /// Read-only helper so upstream contracts (e.g. emergency_vault) can
+    /// compute the exact fee before authorizing a nested token transfer via
+    /// `env.authorize_as_current_contract`.
+    pub fn preview_fee(env: Env, gross_amount: i128) -> Result<i128, VaultError> {
         if gross_amount <= 0 {
             return Err(VaultError::InvalidAmount);
         }
         let fee_bps: u32 = env.storage().instance().get(&key_fee()).unwrap_or(0);
-        let fee = gross_amount * fee_bps as i128 / BPS_DENOMINATOR;
+        gross_amount
+            .checked_mul(fee_bps as i128)
+            .ok_or(VaultError::Overflow)?
+            .checked_div(BPS_DENOMINATOR)
+            .ok_or(VaultError::Overflow)
+    }
+
+    /// Pull `fee_bps` of `gross_amount` from `payer` into the maintainer pool.
+    /// Returns the fee actually collected.
+    pub fn collect_fee(env: Env, payer: Address, gross_amount: i128) -> Result<i128, VaultError> {
+        payer.require_auth();
+        let fee = Self::preview_fee(env.clone(), gross_amount)?;
         if fee == 0 {
             return Ok(0);
         }
@@ -175,6 +220,12 @@ impl MaintainerVault {
         let s = env.storage().instance();
         s.set(&key_pool(), &(get_i128(&env, key_pool()) + fee));
         s.set(&key_collected(), &(get_i128(&env, key_collected()) + fee));
+        MaintainerFeeCollectedEvent {
+            payer: &payer,
+            gross_amount: &gross_amount,
+            fee: &fee,
+        }
+        .publish(&env);
         Ok(fee)
     }
 

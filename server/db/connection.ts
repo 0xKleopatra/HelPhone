@@ -14,7 +14,7 @@
  *  - PG_IDLE_TIMEOUT_MS (default 30000)
  */
 
-import { getPoolManager, resetPoolManager, MAX_CONNECTIONS, IDLE_TIMEOUT_MS, PoolManager } from './poolManager.js';
+import { getPoolManager, resetPoolManager, MAX_CONNECTIONS, IDLE_TIMEOUT_MS, PoolManager } from './poolManager.ts';
 
 let pgPool: PoolManager | null = null;
 
@@ -32,7 +32,7 @@ function resolveIdleTimeout(): number {
   return IDLE_TIMEOUT_MS;
 }
 
-async function createPgClient(): Promise<import('./poolManager.js').PooledClient> {
+async function createPgClient(): Promise<import('./poolManager.ts').PooledClient> {
   const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
   if (url) {
     const { Client } = await import('pg');
@@ -86,7 +86,7 @@ export async function getClient() {
   return getPool().acquire();
 }
 
-export function releaseClient(client: import('./poolManager.js').PooledClient): void {
+export function releaseClient(client: import('./poolManager.ts').PooledClient): void {
   getPool().release(client);
 }
 
@@ -95,7 +95,7 @@ export function releaseClient(client: import('./poolManager.js').PooledClient): 
  * statements (VACUUM, REINDEX CONCURRENTLY) can't run inside a transaction and
  * are long-lived, so they get their own client instead of the shared query path.
  */
-export async function withClient<T>(fn: (client: import('./poolManager.js').PooledClient) => Promise<T>): Promise<T> {
+export async function withClient<T>(fn: (client: import('./poolManager.ts').PooledClient) => Promise<T>): Promise<T> {
   const client = await getClient();
   try {
     return await fn(client);
@@ -203,7 +203,7 @@ export function classifyReplicaLag(lagMs: number, lagBudgetMs = REPLICA_LAG_BUDG
 }
 
 export interface HistoryConnectionResult {
-  client: import('./poolManager.js').PooledClient | null;
+  client: import('./poolManager.ts').PooledClient | null;
   isReplica: boolean;
   isReserve: boolean;
   isStale: boolean;
@@ -280,7 +280,7 @@ export async function migrate(options: {
   runner?: { name: string; query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> };
   log?: (message: string, ...args: unknown[]) => void;
 } = {}): Promise<MigrationRunReportShape> {
-  const { runMigrations } = await import('./migrator.js');
+  const { runMigrations } = await import('./migrator.ts');
   return runMigrations(options);
 }
 
@@ -293,6 +293,6 @@ export interface MigrationRunReportShape {
 }
 
 export async function migrateAtStartup(): Promise<MigrationRunReportShape> {
-  const { runMigrationsAtStartup } = await import('./migrator.js');
+  const { runMigrationsAtStartup } = await import('./migrator.ts');
   return runMigrationsAtStartup();
 }

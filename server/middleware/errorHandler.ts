@@ -5,11 +5,14 @@ import type { Request, Response, NextFunction, ErrorRequestHandler } from 'expre
  * surface a specific HTTP status code and user-facing message.
  */
 export class AppError extends Error {
+  public readonly statusCode: number
+
   constructor(
-    public readonly statusCode: number,
+    statusCode: number,
     message: string,
   ) {
     super(message)
+    this.statusCode = statusCode
     this.name = 'AppError'
   }
 }

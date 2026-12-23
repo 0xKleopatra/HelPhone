@@ -1,0 +1,70 @@
+{
+  "generatedAt": "2026-12-22T21:19:51.776Z",
+  "circuit": "responder_credential",
+  "gates": 3738,
+  "dyadicSize": 4096,
+  "threads": 4,
+  "incident": {
+    "min_level": 2,
+    "now_epoch": 1900000000,
+    "incident_id": 604605
+  },
+  "warm": {
+    "compileMs": 960.1212740000001,
+    "vkMs": 240.3045860000002
+  },
+  "proofCount": 5,
+  "commitment": "00ef4877cb6612ca91f17c9787d6fab20a54ce29a08b1800b8cc02937165c6a8",
+  "verification": {
+    "ok": true,
+    "verified": 5,
+    "total": 5,
+    "verifyMs": 221,
+    "elapsedMs": 222,
+    "withinDeadline": true,
+    "perProofMs": [61, 40, 40, 42, 38]
+  },
+  "proofs": [
+    {
+      "index": 0,
+      "commitment": "0x1a3df69a5255a39baaeb5265b3f33e747d7b5d04396c66d7cd4e1db0385d502b",
+      "nullifier": "0x2ca7e9ff70a1942a145de847b49f4b74c3beab4ed43be1730919fcb514506b45",
+      "witnessMs": 73,
+      "proveMs": 825,
+      "proofBytes": 14592
+    },
+    {
+      "index": 1,
+      "commitment": "0x2cd5033cbc68d58112eed503221335f295c10b235a6ea2bf9607c5a3f2891c88",
+      "nullifier": "0x223bb4b2caf8a53bd78671c36d7d26e7cccd952c01dff9527535456c503796f2",
+      "witnessMs": 3,
+      "proveMs": 750,
+      "proofBytes": 14592
+    },
+    {
+      "index": 2,
+      "commitment": "0x1b0d516619f84467359b2f012b7a41133ecc1b71664a01927708af0637cc1339",
+      "nullifier": "0x07d087f3c26d0a917a5b1eda57df246ecd6c3b3e7f0f598b807e0a912abd974f",
+      "witnessMs": 3,
+      "proveMs": 813,
+      "proofBytes": 14592
+    },
+    {
+      "index": 3,
+      "commitment": "0x02087cb81033fb5e2a40417be4180e676d21ab18007bc2576b4994d8831f6986",
+      "nullifier": "0x214fcc251aed0e5d4aa2db1f3febc75d508c4b472b4358ed5be970d46de547d0",
+      "witnessMs": 8,
+      "proveMs": 1465,
+      "proofBytes": 14592
+    },
+    {
+      "index": 4,
+      "commitment": "0x296520b9ab3023a3b89d337eefe299253500b5175165b7aea326beedcbf180d0",
+      "nullifier": "0x1588d86ceaa9ec686c1c7777a142ee580c5ba493ed0b15298442ec63bc580eb9",
+      "witnessMs": 6,
+      "proveMs": 836,
+      "proofBytes": 14592
+    }
+  ],
+  "bundleFile": "fast-path-bundle-5.json"
+}

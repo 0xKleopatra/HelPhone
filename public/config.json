@@ -1,6 +1,35 @@
 {
-  "version": "1.0.0",
-  "updatedAt": "2026-10-16T00:00:00Z",
+  "version": "1.1.0",
+  "updatedAt": "2026-11-24T00:00:00Z",
+  "cost_envelopes": {
+    "adr": "ADR-005",
+    "evmSingleVerifyGas": 312450,
+    "evmAggregatedFiveGas": 318900,
+    "sorobanSingleVerifyCpu": 18400000,
+    "sorobanAggregatedFiveCpu": 19100000
+  },
+  "dispatch": {
+    "owner": "@helphone-dispatch-owner",
+    "adr": "ADR-020",
+    "note": "Bounds are keyed on message type only (ADR-020 no-identity-priority rule). P0 is never bounded; critical: 0 means unbounded.",
+    "bounds": {
+      "critical": 0,
+      "high": 10000,
+      "normal": 5000,
+      "low": 1000
+    },
+    "memoryBudgetItems": 17000,
+    "overloadedRetryAfterSeconds": 5,
+    "pollingIntervalMs": 5000,
+    "wallet": {
+      "maxRequests": 12,
+      "windowMs": 60000,
+      "baseBackoffMs": 1000,
+      "maxBackoffMs": 60000,
+      "maxLevel": 5,
+      "escalationWindowMs": 600000
+    }
+  },
   "flags": {
     "emergency_broadcaster": {
       "enabled": true,
@@ -125,6 +154,23 @@
         "environments": ["production", "staging", "development"]
       }
     }
+  },
+  "cost_envelopes": {
+    "adr": "ADR-021",
+    "note": "Per-contract footprint-unit budgets. A contract call that exceeds its envelope emits contract_envelope_exceeded telemetry and suspends non-P0 rent renewals.",
+    "maxFootprintGrowthPercent": 10,
+    "contracts": {
+      "aegis_vault": { "maxFootprintUnits": 5000, "tier": "P0" },
+      "helphone_dao": { "maxFootprintUnits": 3000, "tier": "P1" },
+      "emergency_vault": { "maxFootprintUnits": 4000, "tier": "P0" },
+      "maintainer_vault": { "maxFootprintUnits": 2000, "tier": "P2" }
+    }
+  },
+  "jurisdictions": {
+    "adr": "ADR-019",
+    "failClosedWhenUnsigned": true,
+    "legalApprovalGate": "@helphone-maintainers",
+    "entries": {}
   },
   "auditLog": [
     {

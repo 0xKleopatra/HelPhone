@@ -85,6 +85,7 @@ npm run export:state # Export Soroban contract state to snapshots/
 
 ### Server
 
+- **`server/index.ts`** — Composition root (`npm run server`); wires the modules in **`server/bootstrap/`** (middleware, routes, realtime, indexer, snapshots, shutdown) in a documented middleware order
 - **`server/routes/`** — Express route handlers
 - **`server/db/`** — Postgres pool, migrator, partitioning
 - **`server/indexer/`** — Soroban event indexer daemon

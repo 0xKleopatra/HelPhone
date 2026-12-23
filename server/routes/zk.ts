@@ -4,12 +4,12 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { normalizeBase64 } from "../base64Utils.js";
-import { proverLimiter } from "../middleware/rateLimiter.js";
-import { AppError } from "../middleware/errorHandler.js";
+import { proverLimiter } from "../middleware/rateLimiter.ts";
+import { AppError } from "../middleware/errorHandler.ts";
 import {
   getFinalizedRoot,
   adaptiveFinalityDepth,
-} from "../lib/finality.js";
+} from "../lib/finality.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -193,3 +193,59 @@ export const zkRouter = Router();
 zkRouter.get("/health", healthHandler);
 zkRouter.get("/finalized-root", finalizedRootHandler);
 zkRouter.post("/prove", proverLimiter, proveHandler);
+
+// ── Aggregation coordinator (issue #866) ──────────────────────────────────────
+
+import {
+  enqueueAggregation,
+  aggregatorHealth,
+  AggregationError,
+  type AggregationRequest,
+} from "../services/zkAggregationCoordinator.ts";
+
+function aggregateHealthHandler(_req: Request, res: Response): void {
+  res.json(aggregatorHealth());
+}
+
+async function aggregateHandler(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const body = req.body as Partial<AggregationRequest>;
+
+    // Basic presence check; coordinator validates counts and duplicates.
+    if (
+      !Array.isArray(body.proofs) ||
+      !Array.isArray(body.innerVk) ||
+      !body.innerVkHash ||
+      !Array.isArray(body.credentialCommitments) ||
+      !Array.isArray(body.nullifiers) ||
+      !body.minLevel ||
+      !body.nowEpoch ||
+      !body.incidentId
+    ) {
+      throw new AppError(
+        400,
+        "Missing required aggregation fields: proofs, innerVk, innerVkHash, credentialCommitments, nullifiers, minLevel, nowEpoch, incidentId",
+      );
+    }
+
+    const result = await enqueueAggregation(body as AggregationRequest);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    if (err instanceof AggregationError) {
+      res.status(err.httpStatus).json({
+        success: false,
+        error: err.message,
+        code: err.code,
+      });
+      return;
+    }
+    next(err);
+  }
+}
+
+zkRouter.get("/aggregate/health", aggregateHealthHandler);
+zkRouter.post("/aggregate", proverLimiter, aggregateHandler);

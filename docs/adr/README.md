@@ -31,6 +31,7 @@ unchecked CODEOWNERS review items.
 | [ADR-007](ADR-007-offline-storage.md) | High-Throughput Offline Client Storage: IndexedDB vs OPFS SQLite WASM | Proposed (spike #607 complete; quota/eviction measurement outstanding, see below) | — |
 | [ADR-008](ADR-008-webgpu-spatial-clustering.md) | WebGPU-accelerated spatial clustering for high-density emergency maps | Proposed (feasibility spike [#608](https://github.com/Hel-Phone/HelPhone/issues/608)) | — |
 | [ADR-014](ADR-014-binary-telemetry-protocol.md) | Binary Protocol Selection for Zero-Jank Telemetry Map Streams | Proposed (feasibility spike [#614](https://github.com/Hel-Phone/HelPhone/issues/614)) | — |
+| [ADR-014](ADR-014-telemetry-binary-frames.md) | Binary telemetry frames for the live map | Accepted · **Owner:** @helphone-telemetry-owner / @helphone-maps-owner | — |
 | [ADR-015](ADR-015-tokenomics-fee-envelope.md) | Tokenomics: Fee Envelope, Sustainability Reserve & Maintainer Grant Model | Proposed | ISP-141 |
 | [ADR-016](ADR-016-attestation-cryptography.md) | Responder Attestation Cryptography: ZK Credential vs On-Chain Registry | Proposed | ISP-142 |
 | [ADR-017](ADR-017-multi-tenant-database.md) | Multi-Tenant Database Architecture: RLS Policy Design & Partition Strategy | Proposed | ISP-143 |
@@ -39,12 +40,14 @@ unchecked CODEOWNERS review items.
 | [ADR-020](ADR-020-triage-ethics-shedding-order.md) | Triage Ethics & Load-Shedding Order Under Overload | Proposed | ISP-146 |
 | [ADR-021](ADR-021-multi-vendor-cost-control.md) | Multi-Vendor Cost Control: Spending Envelopes & Kill-Switch Protocol | Proposed | ISP-147 |
 | [ADR-022](ADR-022-ble-proximity-relay.md) | BLE Proximity Relay: Authenticated Beacon Format & Shippable-Scope Decision | Deferred (expires 2027-Q1, owner: @helphone-pwa-owner) | ISP-113 / #783 |
+| [ADR-022](ADR-022-eta-ranges-and-calibration.md) | Bounded ETA ranges, degraded display and calibration | Accepted · **Owner:** @helphone-maintainers | — |
 | [ADR-022](ADR-022-honest-dispatch-eta.md) | Honest Dispatch ETA: Ranges, Fatigue Pace, and Degraded-State Signalling | Proposed | ISP-105 / #775 |
 | [ADR-023](ADR-023-canonical-contract-workspace.md) | Canonical Soroban Contract Workspace | Proposed | #980 |
 | [ADR-024](ADR-024-matrix-call-caching-quota.md) | Matrix Call Caching and Quota Policy | Proposed | — |
 | [ADR-025](ADR-025-liability-signoff-workflow.md) | Liability Sign-off for Triage Shedding | Proposed | — |
 | [ADR-026](ADR-026-uv-tier-policy.md) | UV-tier policy for sensitive endpoints | Accepted (enforcement on the protected route and session-bound GraphQL mutations; remaining routes listed below as follow-up) | ISP-059 / #729, issue #924 |
 | [ADR-027](ADR-027-twin-module-canonicalization.md) | One canonical module per name (`.js`/`.ts` twins) | Accepted | #901 |
+| [ADR-029](ADR-029-retire-legacy-contract-workspace.md) | Retire the Legacy `contract/` Workspace | Accepted · **Owner:** @helphone-contract-owner | #1064 |
 <!-- ADR-INDEX-END -->
 
 ## Evidence status
@@ -114,7 +117,7 @@ cp docs/adr/ADR-000-template.md docs/adr/ADR-NNN-short-title.md
 | Maps / WebGPU | ADR-008 | Shader cross-browser fallback |
 | Dispatch / WS | ADR-003 | Priority queue under overload (→ADR-020) |
 | Telemetry | ADR-014 | WASM reader versioning |
-| DAO / Treasury | ADR-015, ADR-021 | Governance quorum calculation |
+| DAO / Treasury | ADR-015, ADR-021, ADR-028 | — |
 | Federation | ADR-018 | Trust-anchor bootstrapping |
 | Legal / Compulsion | ADR-019 | Per-jurisdiction envelopes |
 | Triage Ethics | ADR-020 | Liability sign-off |

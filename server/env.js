@@ -1,6 +1,6 @@
 /**
  * server/env.js — Centralized environment validation (ESM JS version)
- * Mirrors server/env.ts for runtime when using server/index.js
+ * Mirrors server/env.ts; imported by .js modules on the server/index.ts runtime path
  */
 
 export const CORS_MAX_AGE = 86400;

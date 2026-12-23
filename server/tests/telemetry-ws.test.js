@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
-import { requestMetrics, renderMetrics, resetMetrics } from "../middleware/metrics.js";
+import { requestMetrics, renderMetrics, resetMetrics } from "../middleware/metrics.ts";
 import { connectEventBus, publishContractEvent } from "../lib/redisPubSub.js";
 import { attachWebSocketRelay } from "../routes/wsCluster.js";
 

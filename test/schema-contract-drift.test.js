@@ -6,6 +6,7 @@ import {
   checkThreeWayAlignment,
   diffAgainstBaseline,
   renderDriftReport,
+  readZodSchemaSources,
 } from '../scripts/schema-contract-drift.js';
 
 describe('GraphQL / REST / OpenAPI Schema Contract Drift Guard (#946)', () => {
@@ -13,8 +14,7 @@ describe('GraphQL / REST / OpenAPI Schema Contract Drift Guard (#946)', () => {
   const snapshot = extractThreeWaySnapshot({
     graphqlSdl: fs.readFileSync(path.join(root, 'server/graphql/schema.graphql'), 'utf8'),
     swaggerSpec: JSON.parse(fs.readFileSync(path.join(root, 'swagger.json'), 'utf8')),
-    dispatchSource: fs.readFileSync(path.join(root, 'server/routes/dispatch.ts'), 'utf8'),
-    syncSource: fs.readFileSync(path.join(root, 'server/routes/sync.ts'), 'utf8'),
+    zodSources: readZodSchemaSources(root),
   });
   const baseline = JSON.parse(
     fs.readFileSync(path.join(root, 'config/schema-contract-baseline.json'), 'utf8'),
@@ -40,7 +40,10 @@ describe('GraphQL / REST / OpenAPI Schema Contract Drift Guard (#946)', () => {
   it('classifies new optional fields or OpenAPI paths as additive', () => {
     const extended = structuredClone(snapshot);
     extended.openapi.paths['/api/v1/dispatch'] = ['get', 'post'];
+    // An optional field is additive only when it lands in every contract;
+    // Zod alone would be a three-way mismatch.
     extended.zod.objects.createIncidentSchema.fields.notes = { required: false };
+    extended.openapi.schemas.CreateIncident.fields.notes = { type: 'string', required: false, enum: null };
     const diff = diffAgainstBaseline(baseline, extended);
 
     expect(diff.breaking).toEqual([]);

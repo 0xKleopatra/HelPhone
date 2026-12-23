@@ -1,9 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { MapAccessibleAlternative } from "../src/components/MapAccessibleAlternative.jsx";
 import { FocusTrap } from "../src/lib/focusTrap.js";
-import { getMotionConfig, isPrefersReducedMotion } from "../src/lib/a11yMotion.js";
+import {
+  getMotionConfig,
+  isPrefersReducedMotion,
+  isReducedMotion,
+  setUserReducedMotionOverride,
+  getUserReducedMotionOverride,
+  REDUCED_MOTION_OVERRIDE_KEY,
+} from "../src/lib/a11yMotion.js";
 
 describe("ISP-097: WCAG 2.2 AA & Screen-Reader Hardening Spike", () => {
   describe("MapAccessibleAlternative Component", () => {
@@ -131,6 +138,175 @@ describe("ISP-097: WCAG 2.2 AA & Screen-Reader Hardening Spike", () => {
       expect(config.isReduced).toBe(true);
       expect(config.durationMs).toBe(0);
       expect(config.autoplay).toBe(false);
+    });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #1102: Wired integration — reduced-motion manager into production surfaces
+// ─────────────────────────────────────────────────────────────────────────────
+describe("#1102: Wired integration — reduced-motion manager", () => {
+  // Store/restore localStorage between tests
+  let store = {};
+  beforeEach(() => {
+    store = {};
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation((k) => store[k] ?? null);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation((k, v) => { store[k] = String(v); });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation((k) => { delete store[k]; });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // ── User override API ──────────────────────────────────────────────────────
+
+  describe("User override persistence (secureStorage-free)", () => {
+    it("persists a force-reduce override to localStorage", () => {
+      setUserReducedMotionOverride(true);
+      expect(store[REDUCED_MOTION_OVERRIDE_KEY]).toBe("1");
+      expect(getUserReducedMotionOverride()).toBe(true);
+    });
+
+    it("persists a force-allow override to localStorage", () => {
+      setUserReducedMotionOverride(false);
+      expect(store[REDUCED_MOTION_OVERRIDE_KEY]).toBe("0");
+      expect(getUserReducedMotionOverride()).toBe(false);
+    });
+
+    it("removes the key when override is cleared (null = defer to OS)", () => {
+      setUserReducedMotionOverride(true);
+      setUserReducedMotionOverride(null);
+      expect(store[REDUCED_MOTION_OVERRIDE_KEY]).toBeUndefined();
+      expect(getUserReducedMotionOverride()).toBeNull();
+    });
+  });
+
+  // ── isReducedMotion: override wins over OS ─────────────────────────────────
+
+  describe("isReducedMotion priority chain", () => {
+    it("user force-reduce wins even when OS prefers no reduction", () => {
+      window.matchMedia = vi.fn().mockImplementation((query) => ({
+        matches: false, // OS says no reduction
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      setUserReducedMotionOverride(true);
+      expect(isReducedMotion()).toBe(true);
+    });
+
+    it("user force-allow wins even when OS prefers reduced motion", () => {
+      window.matchMedia = vi.fn().mockImplementation((query) => ({
+        matches: query === "(prefers-reduced-motion: reduce)", // OS says reduce
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      setUserReducedMotionOverride(false);
+      expect(isReducedMotion()).toBe(false);
+    });
+
+    it("defers to OS when override is null", () => {
+      window.matchMedia = vi.fn().mockImplementation((query) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      setUserReducedMotionOverride(null);
+      expect(isReducedMotion()).toBe(true);
+    });
+  });
+
+  // ── RevealDiv — no transition under reduced motion ─────────────────────────
+
+  describe("RevealDiv — animation gated by reduced motion", () => {
+    it("renders with opacity:1 and no transition when reduced motion is active", async () => {
+      window.matchMedia = vi.fn().mockImplementation((query) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      // Lazy-import after mocking matchMedia so the hook reads the right value.
+      const { default: RevealDiv } = await import("../src/components/animations/RevealDiv.jsx");
+      const { container } = render(<RevealDiv>Hello</RevealDiv>);
+      const div = container.firstChild;
+      expect(div.style.opacity).toBe("1");
+      expect(div.style.transition).toBe("");
+    });
+
+    it("sets a CSS opacity transition when motion is allowed", async () => {
+      window.matchMedia = vi.fn().mockImplementation((query) => ({
+        matches: false, // no reduction
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      const { default: RevealDiv } = await import("../src/components/animations/RevealDiv.jsx");
+      // isVisible=false forces the hidden state regardless of jsdom's zero-rect.
+      const { container } = render(<RevealDiv isVisible={false}>Hello</RevealDiv>);
+      const div = container.firstChild;
+      // Opacity should be 0 (hidden, not yet revealed).
+      expect(div.style.opacity).toBe("0");
+      // A CSS transition must be present so the reveal animates when shown.
+      expect(div.style.transition).toMatch(/opacity/);
+    });
+  });
+
+  // ── CommunityMap — no SMIL children under reduced motion ──────────────────
+
+  describe("CommunityMap — SMIL animate elements absent under reduced motion", () => {
+    it("renders no <animate> elements when reduced motion is active", async () => {
+      window.matchMedia = vi.fn().mockImplementation((query) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      const { default: CommunityMap } = await import("../src/components/CommunityMap.jsx");
+      const { container } = render(<CommunityMap />);
+      const animateEls = container.querySelectorAll("animate");
+      expect(animateEls).toHaveLength(0);
+    });
+
+    it("renders SMIL <animate> elements when motion is allowed", async () => {
+      window.matchMedia = vi.fn().mockImplementation((query) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      const { default: CommunityMap } = await import("../src/components/CommunityMap.jsx");
+      const { container } = render(<CommunityMap />);
+      const animateEls = container.querySelectorAll("animate");
+      expect(animateEls.length).toBeGreaterThan(0);
+    });
+  });
+
+  // ── subscribeToReducedMotion fires on media-query change ──────────────────
+
+  describe("subscribeToReducedMotion — OS change propagates without reload (AC-2)", () => {
+    it("calls the callback when the media query fires a change event", async () => {
+      let changeListener = null;
+      const mockMq = {
+        matches: false,
+        addEventListener: vi.fn((_, fn) => { changeListener = fn; }),
+        removeEventListener: vi.fn(),
+      };
+      window.matchMedia = vi.fn().mockReturnValue(mockMq);
+
+      const { subscribeToReducedMotion: subscribe } = await import("../src/lib/a11yMotion.js");
+      const callback = vi.fn();
+      const unsub = subscribe(callback);
+
+      // Simulate OS switching to reduce (no user override active)
+      store[REDUCED_MOTION_OVERRIDE_KEY] = undefined;
+      mockMq.matches = true;
+      changeListener?.({ matches: true });
+
+      expect(callback).toHaveBeenCalledWith(true);
+      unsub();
     });
   });
 });

@@ -7,7 +7,9 @@
 // Full strict typing is tracked in a follow-up refactor.
 import { StrKey } from "@stellar/stellar-sdk";
 import type { LocationProof, ProofZone } from "../types/index";
+import { newDispatchUuid, withSubmissionIdentity } from "./submissionLifecycle.js";
 import { getWasmMemoryPool } from "./wasmMemory";
+import { addressToField } from "./zkAddress";
 
 let _noir: {
   execute(
@@ -381,14 +383,6 @@ export function shortProofId(value: unknown): string {
   return `${text.slice(0, 10)}...${text.slice(-6)}`;
 }
 
-// Decode Stellar G... address → 32 bytes → BigInt → reduce mod BN254 prime → field element
-function addressToField(stellarAddress: string): string {
-  const bytes = StrKey.decodeEd25519PublicKey(stellarAddress);
-  let value = 0n;
-  for (const b of bytes) value = (value << 8n) | BigInt(b);
-  return String(value % FIELD_PRIME);
-}
-
 // Persist secret per browser so nullifier is reproducible across sessions
 function getOrCreateSecret(): string {
   const KEY = "hp_zk_secret";
@@ -449,6 +443,7 @@ export async function generateLocationProof({
   campaignId = "1",
   recipientAddress,
   zone,
+  dispatchUuid,
   onLog = () => {},
 }: {
   lat: number;
@@ -456,16 +451,20 @@ export async function generateLocationProof({
   campaignId?: string;
   recipientAddress: string;
   zone?: Partial<ProofZone>;
+  dispatchUuid?: string;
   onLog?: (m: string) => void;
 }): Promise<LocationProof> {
   const proverUrl = resolveProverUrl();
   const allowBrowserFallback =
     import.meta.env.VITE_ZK_BROWSER_FALLBACK === "true";
   const proofZone = normalizeZone(zone);
+  const identityUuid = dispatchUuid || newDispatchUuid();
+  const attachIdentity = (proof: LocationProof) =>
+    withSubmissionIdentity(proof, { dispatchUuid: identityUuid }) as LocationProof;
 
   if (proverUrl) {
     try {
-      return await _requestServerProof({
+      return attachIdentity(await _requestServerProof({
         lat,
         lng,
         campaignId,
@@ -473,7 +472,7 @@ export async function generateLocationProof({
         zone: proofZone,
         onLog,
         proverUrl,
-      });
+      }));
     } catch (err: unknown) {
       if (!allowBrowserFallback) {
         onLog("ZK prover server is not available");
@@ -492,7 +491,7 @@ export async function generateLocationProof({
 
   if (_proofLock) {
     onLog("Proof already in progress — waiting for it to complete");
-    return _proofLock;
+    return _proofLock.then(attachIdentity);
   }
 
   _proofLock = _browserProof({
@@ -502,7 +501,7 @@ export async function generateLocationProof({
     recipientAddress,
     zone: proofZone,
     onLog,
-  });
+  }).then(attachIdentity);
 
   try {
     return await _proofLock;
@@ -774,4 +773,155 @@ async function _browserProof({
     publicInputs,
     zone,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch fast path (#605): prove tiny inner credentials on-device, verify
+// them locally with a cached keccak VK, commit a deterministic bundle digest,
+// and hand the bundle to a background aggregator without awaiting it.
+// ---------------------------------------------------------------------------
+
+let _fastCircuitArtifact = null
+let _backgroundAggregator = null
+
+async function getFastPathCircuitArtifact() {
+  if (_fastCircuitArtifact) return _fastCircuitArtifact
+  const circuitModule = await import('../../circuits/responder_credential/target/responder_credential.json')
+  const circuit = circuitModule.default || circuitModule
+  _fastCircuitArtifact = {
+    ...circuit,
+    bytecode: normalizeBase64(circuit.bytecode, 'Fast-path circuit bytecode'),
+    debug_symbols: circuit.debug_symbols
+      ? normalizeBase64(circuit.debug_symbols, 'Fast-path circuit debug symbols')
+      : circuit.debug_symbols,
+  }
+  return _fastCircuitArtifact
+}
+
+export function getBackgroundAggregator(options = {}) {
+  if (!_backgroundAggregator) {
+    _backgroundAggregator = createBackgroundAggregator({
+      submit: options.submit || defaultBackgroundSubmit,
+      ...options,
+    })
+  }
+  return _backgroundAggregator
+}
+
+function defaultBackgroundSubmit(bundle) {
+  const url = (import.meta.env.VITE_ZK_AGGREGATION_URL || '').trim()
+  if (!url) return Promise.resolve({ queuedLocally: true, commitment: bundle?.commitment })
+  if (typeof fetch !== 'function') return Promise.resolve({ queuedLocally: true })
+  return fetch(`${url.replace(/\/+$/, '')}/aggregate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      commitment: bundle?.commitment,
+      proofCount: bundle?.proofCount,
+      bundle: bundle ? serializeFastPathBundle(bundle) : null,
+    }),
+  }).then(res => ({ status: res.status, ok: res.ok, commitment: bundle?.commitment }))
+}
+
+export function resetBackgroundAggregator() {
+  _backgroundAggregator = null
+}
+
+export async function flushBackgroundAggregation() {
+  if (!_backgroundAggregator) return []
+  return _backgroundAggregator.flush()
+}
+
+/**
+ * Prove and verify N responder_credential instances on-device, build the
+ * commitment-committed fast-path bundle and enqueue it for background
+ * aggregation. The background aggregation promise is never awaited here.
+ *
+ * @param {{ instances: object[], deadlineMs?: number, threads?: number,
+ *           aggregator?: object, onLog?: (msg: string) => void,
+ *           source?: string, now?: () => number }} opts
+ */
+export async function generateFastPathBundle({
+  instances,
+  deadlineMs = resolveDispatchDeadlineMs(),
+  threads,
+  aggregator = null,
+  onLog = () => {},
+  source = 'responder',
+  now = () => Date.now(),
+} = {}) {
+  if (!Array.isArray(instances) || instances.length === 0) {
+    throw new Error('generateFastPathBundle requires at least one credential instance')
+  }
+  if (instances.length > FAST_PATH_MAX_PROOFS) {
+    throw new Error(`Fast-path bundle accepts at most ${FAST_PATH_MAX_PROOFS} proofs, got ${instances.length}`)
+  }
+  const resolvedDeadline = resolveDispatchDeadlineMs(deadlineMs)
+  const budget = createDeadlineBudget(resolvedDeadline, { now })
+  const timer = createPhaseTimer({ now: () => (typeof performance !== 'undefined' && performance.now ? performance.now() : now()) })
+
+  const artifact = await timer.measure('download', () => getFastPathCircuitArtifact())
+  const prover = createFastPathProver({ innerCircuit: artifact, threads })
+  try {
+    // Compiling/instantiating the backend and fetching the cached VK are the
+    // cold-start cost; cache-hit runs reuse these objects.
+    await timer.measure('compile', () => prover.warm())
+    const proofs = []
+    const witnessMs = []
+    const proveMs = []
+    for (let i = 0; i < instances.length; i++) {
+      if (budget.expired()) {
+        throw new Error(`ZK dispatch deadline exceeded after ${budget.elapsedMs()}ms (limit ${resolvedDeadline}ms)`)
+      }
+      onLog(`Proving responder credential ${i + 1}/${instances.length}`)
+      const timed = await prover.proveWithTiming(instances[i])
+      timer.record('witness', timed.timings.witnessMs)
+      timer.record('proving', timed.timings.proveMs)
+      witnessMs.push(Math.round(timed.timings.witnessMs))
+      proveMs.push(Math.round(timed.timings.proveMs))
+      proofs.push({ proof: timed.proof, publicInputs: timed.publicInputs })
+    }
+    const bundle = await timer.measure('commit', () =>
+      buildFastPathBundle({ proofs, deadlineMs: resolvedDeadline, source }),
+    )
+    onLog('Verifying inner proofs with cached keccak VK')
+    const verification = await timer.measure('verify', () =>
+      verifyFastPathBundle(bundle, {
+        verifyInner: pd => prover.verify(pd),
+        deadlineMs: resolvedDeadline,
+        startedAt: budget.startedAt,
+        now,
+      }),
+    )
+    if (!verification.ok) {
+      throw new Error(
+        `Fast-path proof verification failed: ${verification.failure || `${verification.failed}/${verification.total} invalid`}`,
+      )
+    }
+    if (budget.expired() || !verification.withinDeadline) {
+      throw new Error(`ZK dispatch deadline exceeded after ${budget.elapsedMs()}ms (limit ${resolvedDeadline}ms)`)
+    }
+    const agg = aggregator || getBackgroundAggregator()
+    const queued = agg.enqueue(bundle)
+    onLog(`Fast-path bundle ready (${bundle.proofCount} proofs, commitment ${String(bundle.commitment).slice(0, 12)}…); background aggregation ${queued.status}`)
+    const timing = timer.snapshot()
+    return {
+      bundle,
+      verification,
+      commitment: bundle.commitment,
+      proofCount: bundle.proofCount,
+      deadlineMs: resolvedDeadline,
+      elapsedMs: budget.elapsedMs(),
+      budgetRemainingMs: budget.remainingMs(),
+      meetsDeadline: budget.elapsedMs() <= resolvedDeadline,
+      strategy: FAST_PATH_STRATEGY,
+      fastPath: true,
+      witnessMs,
+      proveMs,
+      timing,
+      backgroundAggregation: queued,
+    }
+  } finally {
+    await prover.destroy().catch(() => {})
+  }
 }

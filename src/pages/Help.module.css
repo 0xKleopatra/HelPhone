@@ -40,7 +40,7 @@
   border-radius: var(--radius-pill);
   border: none;
   background: var(--color-accent);
-  color: #fff;
+  color: var(--hp-white);
   font-weight: 700;
   font-size: 14px;
   box-shadow: var(--shadow-modal);
@@ -234,4 +234,27 @@
   font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.5px;
+}
+
+/* ETA ranges (ADR-022 / this PR) — degraded estimates are visually distinct
+   and always carry a visible notice. */
+.eta-range {
+  color: var(--hp-cream-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.eta-degraded {
+  color: #ffb59e;
+  border-bottom: 1px dashed rgba(255, 181, 158, 0.55);
+}
+
+.eta-degraded-notice {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 181, 158, 0.35);
+  background: rgba(255, 122, 107, 0.12);
+  color: #ffc4b5;
+  font-size: 11px;
+  line-height: 1.4;
 }

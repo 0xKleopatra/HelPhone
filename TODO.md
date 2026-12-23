@@ -90,6 +90,11 @@ See `docs/onboarding-ladder.md` for the curriculum.
 
 ## Production readiness
 
+- [x] ISP-020–023 local implementation: map fallback chain, grant cascade helpers, RPC ledger pinning, indexer backpressure (verification still pending)
+- [ ] Deploy `aegis_vault`, `emergency_vault`, `helphone_dao`, and `maintainer_vault` to testnet and set the four cascade contract IDs
+- [ ] Execute the ISP-021 cascade on testnet with real wallet signatures and indexer reconciliation
+- [ ] Run the low-end Android / BrowserStack map matrix (`docs/device-lab-android.md`)
+- [ ] Run the indexer load harness at 500 events/s for 30 minutes on provisioned Postgres/Redis
 - [ ] Deploy `aegis_vault` to testnet/mainnet and set `VITE_AEGIS_VAULT_ID`
 - [x] Decide whether `helphone-contract` should be deployed separately or bundled per environment — see ADR-023
 - [ ] Add a real indexer for Soroban events if long-term audit/search is needed
@@ -98,7 +103,7 @@ See `docs/onboarding-ladder.md` for the curriculum.
 ## Architecture (ADR follow-up actions)
 
 - [ ] Implement `teaching_bps` field in `contracts/helphone_dao/src/sustainability.rs` (ADR-015)
-- [ ] Complete `circuits/responder_credential/` Noir circuit (ADR-016)
+- [x] Complete `circuits/responder_credential/` Noir circuit (ADR-016) — issue #864
 - [ ] Composite partition key `(tenant_id, ledger_seq)` in `server/db/partitioning.js` (ADR-017)
 - [ ] Federation peer seed list storage key in `contracts/helphone_dao` (ADR-018)
 - [ ] `JurisdictionGate` halt mode in `server/db/connection.ts` (ADR-019, pending legal review)

@@ -84,6 +84,9 @@ jobs:
       - name: Verify environment templates
         run: npm run config:check
 
+      - name: Check locale key parity
+        run: npm run i18n:check
+
       - name: Reject IPv4-literal endpoints in env templates (#927)
         run: npm run security:endpoint-literals
 
@@ -98,6 +101,9 @@ jobs:
 
       - name: Feature flag governance & ZK/ranking pin audit (#944)
         run: npm run security:flag-audit
+
+      - name: Prototype registry wiring gate (#994, #1074)
+        run: npm run check:prototypes
 
       - name: Code Formatting & ESLint Quality Check
         run: npx eslint .

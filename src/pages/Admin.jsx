@@ -422,7 +422,7 @@ export default function Admin() {
             position: "absolute",
             top: "20px",
             left: "20px",
-            color: "#7fb8ba",
+            color: "var(--hp-teal-muted)",
             textDecoration: "none",
             fontSize: "14px",
             fontWeight: 600,
@@ -433,7 +433,7 @@ export default function Admin() {
         <div style={{ textAlign: "center" }}>
           <h1
             style={{
-              color: "#F4ECDC",
+              color: "var(--hp-cream-text)",
               fontFamily: "'Instrument Serif',serif",
               fontSize: "32px",
               fontWeight: 400,
@@ -488,7 +488,7 @@ export default function Admin() {
             position: "absolute",
             top: "20px",
             left: "20px",
-            color: "#7fb8ba",
+            color: "var(--hp-teal-muted)",
             textDecoration: "none",
             fontSize: "14px",
             fontWeight: 600,
@@ -508,7 +508,7 @@ export default function Admin() {
               alignItems: "center",
               justifyContent: "center",
               margin: "0 auto 16px",
-              color: "#FF7A6B",
+              color: "var(--hp-coral)",
               fontSize: "28px",
             }}
           >
@@ -516,7 +516,7 @@ export default function Admin() {
           </div>
           <h1
             style={{
-              color: "#F4ECDC",
+              color: "var(--hp-cream-text)",
               fontFamily: "'Instrument Serif',serif",
               fontSize: "28px",
               fontWeight: 400,
@@ -536,7 +536,7 @@ export default function Admin() {
           </p>
           <p
             style={{
-              color: "#7fb8ba",
+              color: "var(--hp-teal-muted)",
               fontSize: "12px",
               fontFamily: "'Courier New', monospace",
               marginBottom: "20px",
@@ -558,7 +558,7 @@ export default function Admin() {
               </p>
               <p
                 style={{
-                  color: "#FF7A6B",
+                  color: "var(--hp-coral)",
                   fontSize: "12px",
                   fontFamily: "'Courier New', monospace",
                   marginBottom: "24px",
@@ -615,7 +615,7 @@ export default function Admin() {
             <Link
               to="/help"
               style={{
-                color: "#7fb8ba",
+                color: "var(--hp-teal-muted)",
                 textDecoration: "none",
                 fontSize: "12px",
                 fontWeight: 600,
@@ -625,7 +625,7 @@ export default function Admin() {
             </Link>
             <h1
               style={{
-                color: "#F4ECDC",
+                color: "var(--hp-cream-text)",
                 fontFamily: "'Instrument Serif',serif",
                 fontSize: "28px",
                 fontWeight: 400,
@@ -647,13 +647,13 @@ export default function Admin() {
                 width: "8px",
                 height: "8px",
                 borderRadius: "50%",
-                background: "#3F8487",
+                background: "var(--hp-teal)",
               }}
             />
             <span
               style={{
                 fontSize: "11px",
-                color: "#3F8487",
+                color: "var(--hp-teal)",
                 fontWeight: 700,
                 letterSpacing: "1px",
               }}
@@ -679,10 +679,10 @@ export default function Admin() {
                     : "rgba(127,184,186,0.15)",
               color:
                 messageType === "success"
-                  ? "#3F8487"
+                  ? "var(--hp-teal)"
                   : messageType === "error"
-                    ? "#FF7A6B"
-                    : "#7fb8ba",
+                    ? "var(--hp-coral)"
+                    : "var(--hp-teal-muted)",
               border: `1px solid ${
                 messageType === "success"
                   ? "rgba(63,132,135,0.3)"
@@ -702,7 +702,7 @@ export default function Admin() {
             style={{
               fontSize: "10px",
               letterSpacing: "1.5px",
-              color: "#7fb8ba",
+              color: "var(--hp-teal-muted)",
               fontWeight: 900,
               marginBottom: "16px",
             }}
@@ -742,7 +742,7 @@ export default function Admin() {
                 <div
                   style={{
                     fontSize: "11px",
-                    color: "#F4ECDC",
+                    color: "var(--hp-cream-text)",
                     fontFamily: "'Courier New', monospace",
                     wordBreak: "break-all",
                   }}
@@ -773,7 +773,7 @@ export default function Admin() {
                 <div
                   style={{
                     fontSize: "11px",
-                    color: "#FF7A6B",
+                    color: "var(--hp-coral)",
                     fontWeight: 700,
                   }}
                 >
@@ -805,7 +805,7 @@ export default function Admin() {
 
         {/* M-of-N Governance */}
         <div style={cardStyle}>
-          <div style={{ fontSize: "10px", letterSpacing: "1.5px", color: "#7fb8ba", fontWeight: 900, marginBottom: "12px" }}>MULTISIG GOVERNANCE</div>
+          <div style={{ fontSize: "10px", letterSpacing: "1.5px", color: "var(--hp-teal-muted)", fontWeight: 900, marginBottom: "12px" }}>MULTISIG GOVERNANCE</div>
           <p style={{ color: "rgba(242,236,220,0.55)", fontSize: "12px", lineHeight: 1.6 }}>Privileged admin transfers execute only after the configured M-of-N threshold is reached.</p>
           <input aria-label="Proposed admin address" value={proposalTarget} onChange={(e) => setProposalTarget(e.target.value)} placeholder="New admin G…" style={inputStyle} />
           <button type="button" disabled={actionLoading} onClick={handleCreateProposal} style={{ ...btnPrimary, marginTop: "10px" }}>Create proposal</button>
@@ -815,7 +815,7 @@ export default function Admin() {
             <button type="button" disabled={actionLoading} onClick={() => handleProposalAction("approve")} style={btnPrimary}>Approve</button>
             <button type="button" disabled={actionLoading} onClick={() => handleProposalAction("execute")} style={btnDanger}>Execute</button>
           </div>
-          {proposal && <p data-testid="multisig-count" style={{ color: "#F4ECDC", fontSize: "13px" }}>Approvals: {String(proposal.approvals)} · {proposal.executed ? "Executed" : "Pending"}</p>}
+          {proposal && <p data-testid="multisig-count" style={{ color: "var(--hp-cream-text)", fontSize: "13px" }}>Approvals: {String(proposal.approvals)} · {proposal.executed ? "Executed" : "Pending"}</p>}
         </div>
 
         {/* Update Payout Amount */}
@@ -824,7 +824,7 @@ export default function Admin() {
             style={{
               fontSize: "10px",
               letterSpacing: "1.5px",
-              color: "#7fb8ba",
+              color: "var(--hp-teal-muted)",
               fontWeight: 900,
               marginBottom: "16px",
             }}
@@ -841,7 +841,7 @@ export default function Admin() {
           >
             Set the USDC amount each verified claimant receives per campaign.
             Current:{" "}
-            <span style={{ color: "#FF7A6B", fontWeight: 700 }}>
+            <span style={{ color: "var(--hp-coral)", fontWeight: 700 }}>
               {payoutAmount != null
                 ? `${(payoutAmount / 10_000_000).toFixed(2)}`
                 : "—"}
@@ -875,7 +875,7 @@ export default function Admin() {
             style={{
               fontSize: "10px",
               letterSpacing: "1.5px",
-              color: "#7fb8ba",
+              color: "var(--hp-teal-muted)",
               fontWeight: 900,
               marginBottom: "16px",
             }}
@@ -919,7 +919,7 @@ export default function Admin() {
             style={{
               fontSize: "10px",
               letterSpacing: "1.5px",
-              color: "#7fb8ba",
+              color: "var(--hp-teal-muted)",
               fontWeight: 900,
               marginBottom: "16px",
             }}
@@ -958,7 +958,7 @@ export default function Admin() {
                   style={{
                     fontSize: "11px",
                     fontWeight: 700,
-                    color: "#FF7A6B",
+                    color: "var(--hp-coral)",
                     marginBottom: "2px",
                   }}
                 >
@@ -1010,7 +1010,7 @@ export default function Admin() {
                     background:
                       actionLoading || !transferTarget
                         ? "rgba(115,87,255,0.35)"
-                        : "#7357FF",
+                        : "var(--hp-purple)",
                   }}
                 >
                   {actionLoading ? "Proposing…" : "Propose"}
@@ -1067,14 +1067,14 @@ export default function Admin() {
         </div>
 
         <section style={cardStyle} aria-labelledby="dao-timelock-heading">
-          <h2 id="dao-timelock-heading" style={{ color: "#F4ECDC", fontSize: "16px", margin: "0 0 8px" }}>
+          <h2 id="dao-timelock-heading" style={{ color: "var(--hp-cream-text)", fontSize: "16px", margin: "0 0 8px" }}>
             DAO proposal timelock
           </h2>
           <p style={{ color: "rgba(242,236,220,0.62)", fontSize: "12px", lineHeight: 1.5 }}>
             Passed proposals must be queued and wait 48 hours before permissionless execution. Security guardians can approve emergency cancellation.
           </p>
           <div style={{ display: "grid", gap: "8px", marginBottom: "14px" }}>
-            <label htmlFor="dao-security-guardians" style={{ color: "#F4ECDC", fontSize: "12px" }}>Security guardian addresses</label>
+            <label htmlFor="dao-security-guardians" style={{ color: "var(--hp-cream-text)", fontSize: "12px" }}>Security guardian addresses</label>
             <textarea
               id="dao-security-guardians"
               value={guardianInput}
@@ -1083,7 +1083,7 @@ export default function Admin() {
               rows={3}
               style={{ ...inputStyle, width: "100%", resize: "vertical" }}
             />
-            <label htmlFor="dao-security-threshold" style={{ color: "#F4ECDC", fontSize: "12px" }}>Approval threshold</label>
+            <label htmlFor="dao-security-threshold" style={{ color: "var(--hp-cream-text)", fontSize: "12px" }}>Approval threshold</label>
             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
               <input
                 id="dao-security-threshold"
@@ -1099,7 +1099,7 @@ export default function Admin() {
               </button>
             </div>
           </div>
-          <label htmlFor="dao-proposal-id" style={{ display: "block", color: "#F4ECDC", fontSize: "12px", marginBottom: "6px" }}>
+          <label htmlFor="dao-proposal-id" style={{ display: "block", color: "var(--hp-cream-text)", fontSize: "12px", marginBottom: "6px" }}>
             Proposal ID
           </label>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -1116,11 +1116,11 @@ export default function Admin() {
           </div>
           {daoProposal && (
             <div style={{ marginTop: "14px", borderTop: "1px solid rgba(255,255,255,0.1)", paddingTop: "12px" }}>
-              <p style={{ color: "#F4ECDC", fontSize: "13px", margin: "0 0 8px" }}>
+              <p style={{ color: "var(--hp-cream-text)", fontSize: "13px", margin: "0 0 8px" }}>
                 Status: <strong>{daoStatus}</strong>
               </p>
               {daoStatus === "Queued" && (
-                <p role="timer" aria-live="polite" style={{ color: secondsRemaining ? "#7fb8ba" : "#3F8487", fontSize: "13px" }}>
+                <p role="timer" aria-live="polite" style={{ color: secondsRemaining ? "var(--hp-teal-muted)" : "var(--hp-teal)", fontSize: "13px" }}>
                   {secondsRemaining
                     ? `Execution available in ${Math.floor(secondsRemaining / 3600)}h ${Math.floor((secondsRemaining % 3600) / 60)}m ${secondsRemaining % 60}s`
                     : "Timelock expired; execution is available."}
@@ -1143,13 +1143,13 @@ export default function Admin() {
 
         {/* Differential-privacy zone policy */}
         <div style={cardStyle}>
-          <div style={{ fontSize: "10px", letterSpacing: "1.5px", color: "#7fb8ba", fontWeight: 900, marginBottom: "12px" }}>
+          <div style={{ fontSize: "10px", letterSpacing: "1.5px", color: "var(--hp-teal-muted)", fontWeight: 900, marginBottom: "12px" }}>
             DIFFERENTIAL-PRIVACY ZONES
           </div>
           <p style={{ color: "rgba(242,236,220,0.55)", fontSize: "12px", lineHeight: 1.6 }}>
             Checks are {privacyPolicy.enabled ? "enabled" : "disabled"}. Enabling applies to live campaign validations; announce and dry-run first.
           </p>
-          <label style={{ display: "flex", alignItems: "center", gap: 8, color: "#F4ECDC", fontSize: 13 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--hp-cream-text)", fontSize: 13 }}>
             <input
               type="checkbox"
               checked={!!privacyDraft.enabled}
@@ -1185,7 +1185,7 @@ export default function Admin() {
             style={{
               fontSize: "10px",
               letterSpacing: "1.5px",
-              color: "#7fb8ba",
+              color: "var(--hp-teal-muted)",
               fontWeight: 900,
               marginBottom: "16px",
             }}
@@ -1206,7 +1206,7 @@ export default function Admin() {
                 borderRadius: "10px",
                 background: "rgba(115,87,255,0.1)",
                 border: "1px solid rgba(115,87,255,0.25)",
-                color: "#B3A6FF",
+                color: "var(--hp-purple-soft)",
                 fontSize: "13px",
                 fontWeight: 700,
                 textDecoration: "none",
@@ -1223,7 +1223,7 @@ export default function Admin() {
                 borderRadius: "10px",
                 background: "rgba(63,132,135,0.1)",
                 border: "1px solid rgba(63,132,135,0.25)",
-                color: "#7fb8ba",
+                color: "var(--hp-teal-muted)",
                 fontSize: "13px",
                 fontWeight: 700,
                 cursor: "pointer",

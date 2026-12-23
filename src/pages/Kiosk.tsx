@@ -67,7 +67,7 @@ export default function KioskPage() {
   // --- guard ---
   if (!KIOSK_ENABLED) {
     return (
-      <div role="main" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', fontFamily: 'system-ui', color: '#234B4E' }}>
+      <div role="main" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', fontFamily: 'system-ui', color: 'var(--hp-teal-deep)' }}>
         <span>404 — Not found</span>
       </div>
     )
@@ -267,7 +267,7 @@ function KioskInner({
         inset: 0,
         display: 'flex',
         flexDirection: 'column',
-        background: '#1c2c24',
+        background: 'var(--hp-forest)',
         fontFamily: "'Inter', system-ui, sans-serif",
         overscrollBehavior: 'none',
         userSelect: 'none',
@@ -423,13 +423,13 @@ function KioskBanner({
             fontSize: 11,
             fontWeight: 900,
             letterSpacing: '1.6px',
-            color: elevated ? '#FF7A6B' : '#7fb8ba',
+            color: elevated ? 'var(--hp-coral)' : 'var(--hp-teal-muted)',
           }}
         >
           KIOSK · {shelterName.toUpperCase()}
         </span>
         {elevated && elevationSecs !== null && (
-          <span style={{ fontSize: 10, color: '#FF7A6B', opacity: 0.8 }}>
+          <span style={{ fontSize: 10, color: 'var(--hp-coral)', opacity: 0.8 }}>
             {t('kiosk.staff', 'STAFF')} {elevationSecs}s
           </span>
         )}
@@ -445,7 +445,7 @@ function KioskBanner({
               fontSize: 10,
               fontWeight: 700,
               letterSpacing: '0.8px',
-              color: '#F4ECDC',
+              color: 'var(--hp-cream-text)',
               background: 'rgba(127,184,186,0.18)',
               borderRadius: 6,
               padding: '3px 7px',
@@ -461,7 +461,7 @@ function KioskBanner({
           <span
             role="status"
             aria-live="assertive"
-            style={{ fontSize: 11, color: '#FF7A6B', fontWeight: 700 }}
+            style={{ fontSize: 11, color: 'var(--hp-coral)', fontWeight: 700 }}
           >
             {t('kiosk.lockIn', 'Locking in')} {secondsRemaining}s
           </span>
@@ -469,13 +469,13 @@ function KioskBanner({
         {handoffFrom && (
           <span
             role="status"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#F4ECDC', background: 'rgba(255,122,107,0.14)', borderRadius: 6, padding: '4px 8px' }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--hp-cream-text)', background: 'rgba(255,122,107,0.14)', borderRadius: 6, padding: '4px 8px' }}
           >
             {t('kiosk.handoff', 'Shift handoff: {{from}}’s session sealed', { from: handoffFrom })}
             <button
               type="button"
               onClick={onAcknowledgeHandoff}
-              style={{ minHeight: 32, padding: '4px 8px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.25)', background: 'transparent', color: '#F4ECDC', fontSize: 11, cursor: 'pointer' }}
+              style={{ minHeight: 32, padding: '4px 8px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.25)', background: 'transparent', color: 'var(--hp-cream-text)', fontSize: 11, cursor: 'pointer' }}
             >
               {t('kiosk.handoff.dismiss', 'Dismiss')}
             </button>
@@ -485,7 +485,7 @@ function KioskBanner({
           type="button"
           onClick={onLock}
           aria-label={t('kiosk.lock.now', 'Lock kiosk now')}
-          style={{ minHeight: 44, minWidth: 64, padding: '8px 12px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.07)', color: '#F4ECDC', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+          style={{ minHeight: 44, minWidth: 64, padding: '8px 12px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.07)', color: 'var(--hp-cream-text)', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
         >
           {t('kiosk.lock.button', 'Lock')}
         </button>
@@ -540,8 +540,8 @@ function BigBtn({
         padding: '14px 20px',
         borderRadius: 12,
         border: secondary ? '1px solid rgba(255,255,255,0.18)' : 'none',
-        background: secondary ? 'rgba(255,255,255,0.07)' : '#FF7A6B',
-        color: secondary ? 'rgba(242,236,220,0.8)' : '#fff',
+        background: secondary ? 'rgba(255,255,255,0.07)' : 'var(--hp-coral)',
+        color: secondary ? 'rgba(242,236,220,0.8)' : 'var(--hp-white)',
         fontSize: 17,
         fontWeight: 700,
         cursor: disabled ? 'default' : 'pointer',
@@ -559,10 +559,10 @@ function WelcomeStep({ shelterName, onNext }: { shelterName: string; onNext: () 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 24, maxWidth: 480, margin: '0 auto', width: '100%' }}>
       <div style={{ textAlign: 'center' }}>
-        <p style={{ fontSize: 13, color: '#7fb8ba', letterSpacing: '1.4px', fontWeight: 900, margin: '0 0 12px' }}>
+        <p style={{ fontSize: 13, color: 'var(--hp-teal-muted)', letterSpacing: '1.4px', fontWeight: 900, margin: '0 0 12px' }}>
           {shelterName.toUpperCase()}
         </p>
-        <h1 style={{ margin: '0 0 10px', fontSize: 34, fontFamily: "'Instrument Serif', serif", fontWeight: 400, color: '#F4ECDC', lineHeight: 1.1 }}>
+        <h1 style={{ margin: '0 0 10px', fontSize: 34, fontFamily: "'Instrument Serif', serif", fontWeight: 400, color: 'var(--hp-cream-text)', lineHeight: 1.1 }}>
           {t('kiosk.welcome.title', 'Need help?')}
         </h1>
         <p style={{ margin: 0, fontSize: 15, color: 'rgba(242,236,220,0.6)', lineHeight: 1.6 }}>
@@ -586,7 +586,7 @@ function TypeStep({ value, onChange, onBack, onNext }: { value: string; onChange
   const { t } = useTranslation()
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 480, margin: '0 auto', width: '100%', paddingTop: 32 }}>
-      <h2 style={{ margin: 0, color: '#F4ECDC', fontSize: 22, fontWeight: 700 }}>{t('kiosk.type.title', 'What do you need?')}</h2>
+      <h2 style={{ margin: 0, color: 'var(--hp-cream-text)', fontSize: 22, fontWeight: 700 }}>{t('kiosk.type.title', 'What do you need?')}</h2>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
         {EMERGENCY_TYPES.map((et) => (
           <button
@@ -599,9 +599,9 @@ function TypeStep({ value, onChange, onBack, onNext }: { value: string; onChange
               minHeight: 56,
               padding: '14px 18px',
               borderRadius: 12,
-              border: `2px solid ${value === et.value ? '#FF7A6B' : 'rgba(255,255,255,0.12)'}`,
+              border: `2px solid ${value === et.value ? 'var(--hp-coral)' : 'rgba(255,255,255,0.12)'}`,
               background: value === et.value ? 'rgba(255,122,107,0.14)' : 'rgba(255,255,255,0.05)',
-              color: value === et.value ? '#FF7A6B' : 'rgba(242,236,220,0.85)',
+              color: value === et.value ? 'var(--hp-coral)' : 'rgba(242,236,220,0.85)',
               fontSize: 16,
               fontWeight: 600,
               textAlign: 'left',
@@ -625,8 +625,8 @@ function LocationStep({ value, onChange, shelterId, onBack, onNext }: { value: s
   const shelterName = getShelterName(shelterId)
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 480, margin: '0 auto', width: '100%', paddingTop: 32 }}>
-      <h2 style={{ margin: 0, color: '#F4ECDC', fontSize: 22, fontWeight: 700 }}>{t('kiosk.location.title', 'Where are you?')}</h2>
-      <div style={{ padding: '10px 14px', borderRadius: 10, background: 'rgba(63,132,135,0.14)', border: '1px solid rgba(63,132,135,0.3)', color: '#7fb8ba', fontSize: 13 }}>
+      <h2 style={{ margin: 0, color: 'var(--hp-cream-text)', fontSize: 22, fontWeight: 700 }}>{t('kiosk.location.title', 'Where are you?')}</h2>
+      <div style={{ padding: '10px 14px', borderRadius: 10, background: 'rgba(63,132,135,0.14)', border: '1px solid rgba(63,132,135,0.3)', color: 'var(--hp-teal-muted)', fontSize: 13 }}>
         {t('kiosk.location.pinned', 'Location pinned to')} {shelterName}
       </div>
       <label style={{ color: 'rgba(242,236,220,0.7)', fontSize: 13 }}>
@@ -644,7 +644,7 @@ function LocationStep({ value, onChange, shelterId, onBack, onNext }: { value: s
             borderRadius: 10,
             border: '1px solid rgba(255,255,255,0.15)',
             background: 'rgba(255,255,255,0.07)',
-            color: '#F4ECDC',
+            color: 'var(--hp-cream-text)',
             fontSize: 16,
             outline: 'none',
             boxSizing: 'border-box',
@@ -664,7 +664,7 @@ function DetailsStep({ value, onChange, onBack, onNext }: { value: string; onCha
   const { t } = useTranslation()
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 480, margin: '0 auto', width: '100%', paddingTop: 32 }}>
-      <h2 style={{ margin: 0, color: '#F4ECDC', fontSize: 22, fontWeight: 700 }}>{t('kiosk.details.title', 'Any details?')}</h2>
+      <h2 style={{ margin: 0, color: 'var(--hp-cream-text)', fontSize: 22, fontWeight: 700 }}>{t('kiosk.details.title', 'Any details?')}</h2>
       <label style={{ color: 'rgba(242,236,220,0.7)', fontSize: 13, flex: 1, display: 'flex', flexDirection: 'column' }}>
         {t('kiosk.details.label', 'Describe what you need (optional)')}
         <textarea
@@ -679,7 +679,7 @@ function DetailsStep({ value, onChange, onBack, onNext }: { value: string; onCha
             borderRadius: 10,
             border: '1px solid rgba(255,255,255,0.15)',
             background: 'rgba(255,255,255,0.07)',
-            color: '#F4ECDC',
+            color: 'var(--hp-cream-text)',
             fontSize: 16,
             resize: 'none',
             outline: 'none',
@@ -700,7 +700,7 @@ function ConfirmStep({ draft, shelterName, onBack, onSubmit }: { draft: DraftSta
   const { t } = useTranslation()
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 480, margin: '0 auto', width: '100%', paddingTop: 32 }}>
-      <h2 style={{ margin: 0, color: '#F4ECDC', fontSize: 22, fontWeight: 700 }}>{t('kiosk.confirm.title', 'Review your request')}</h2>
+      <h2 style={{ margin: 0, color: 'var(--hp-cream-text)', fontSize: 22, fontWeight: 700 }}>{t('kiosk.confirm.title', 'Review your request')}</h2>
       <div style={{ background: 'rgba(255,255,255,0.05)', borderRadius: 12, padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
         <Row label={t('kiosk.confirm.type', 'Type')} value={draft.emergencyType} />
         <Row label={t('kiosk.confirm.location', 'Location')} value={`${shelterName}${draft.locationName ? ` · ${draft.locationName}` : ''}`} />
@@ -722,9 +722,9 @@ function Row({ label, value, isHtml }: { label: string; value: string; isHtml?: 
     <div>
       <div style={{ fontSize: 10, color: 'rgba(242,236,220,0.4)', letterSpacing: '1px', fontWeight: 700, marginBottom: 3 }}>{label.toUpperCase()}</div>
       {isHtml ? (
-        <SanitizedHtml style={{ fontSize: 14, color: '#F4ECDC' }} html={value} />
+        <SanitizedHtml style={{ fontSize: 14, color: 'var(--hp-cream-text)' }} html={value} />
       ) : (
-        <div style={{ fontSize: 14, color: '#F4ECDC' }}>{sanitizeText(value)}</div>
+        <div style={{ fontSize: 14, color: 'var(--hp-cream-text)' }}>{sanitizeText(value)}</div>
       )}
     </div>
   )
@@ -734,13 +734,13 @@ function SubmittedStep({ onNewRequest }: { onNewRequest: () => void }) {
   const { t } = useTranslation()
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 24, maxWidth: 480, margin: '0 auto', width: '100%', textAlign: 'center' }}>
-      <div style={{ width: 64, height: 64, borderRadius: '50%', background: 'rgba(63,132,135,0.2)', border: '1px solid #3F8487', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div style={{ width: 64, height: 64, borderRadius: '50%', background: 'rgba(63,132,135,0.2)', border: '1px solid var(--hp-teal)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#3F8487" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M20 6L9 17l-5-5" />
         </svg>
       </div>
       <div>
-        <h2 style={{ margin: '0 0 8px', color: '#F4ECDC', fontSize: 28, fontFamily: "'Instrument Serif', serif", fontWeight: 400 }}>
+        <h2 style={{ margin: '0 0 8px', color: 'var(--hp-cream-text)', fontSize: 28, fontFamily: "'Instrument Serif', serif", fontWeight: 400 }}>
           {t('kiosk.submitted.title', 'Request sent')}
         </h2>
         <p style={{ margin: 0, color: 'rgba(242,236,220,0.6)', fontSize: 14, lineHeight: 1.6 }}>
@@ -763,16 +763,16 @@ function LockScreenModal({ shelterName, secondsRemaining, onUnlock, titleId }: {
       aria-labelledby={titleId}
       style={{ position: 'fixed', inset: 0, background: '#0e1c18', zIndex: 20000, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 24, padding: 32 }}
     >
-      <p id={titleId} style={{ fontSize: 13, letterSpacing: '1.6px', color: '#7fb8ba', fontWeight: 900, margin: 0 }}>
+      <p id={titleId} style={{ fontSize: 13, letterSpacing: '1.6px', color: 'var(--hp-teal-muted)', fontWeight: 900, margin: 0 }}>
         KIOSK · {shelterName.toUpperCase()}
       </p>
-      <h2 style={{ margin: 0, color: '#F4ECDC', fontSize: 32, fontFamily: "'Instrument Serif', serif", fontWeight: 400, textAlign: 'center' }}>
+      <h2 style={{ margin: 0, color: 'var(--hp-cream-text)', fontSize: 32, fontFamily: "'Instrument Serif', serif", fontWeight: 400, textAlign: 'center' }}>
         {secondsRemaining !== null
           ? t('kiosk.lock.warning', 'Locking soon')
           : t('kiosk.lock.locked', 'Screen locked')}
       </h2>
       {secondsRemaining !== null && (
-        <p role="status" aria-live="assertive" style={{ color: '#FF7A6B', fontSize: 18, fontWeight: 700, margin: 0 }}>
+        <p role="status" aria-live="assertive" style={{ color: 'var(--hp-coral)', fontSize: 18, fontWeight: 700, margin: 0 }}>
           {secondsRemaining}s
         </p>
       )}
@@ -814,7 +814,7 @@ function PinModal({
       style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.85)', zIndex: 20000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}
     >
       <div style={{ width: '100%', maxWidth: 360, background: '#1c3535', borderRadius: 18, padding: '24px 22px 20px', border: '1px solid rgba(63,132,135,0.3)' }}>
-        <h2 id={titleId} style={{ margin: '0 0 6px', color: '#F4ECDC', fontSize: 20, fontWeight: 700 }}>
+        <h2 id={titleId} style={{ margin: '0 0 6px', color: 'var(--hp-cream-text)', fontSize: 20, fontWeight: 700 }}>
           {t('kiosk.pin.title', 'Staff PIN')}
         </h2>
         <p style={{ margin: '0 0 18px', fontSize: 13, color: 'rgba(242,236,220,0.5)' }}>
@@ -822,7 +822,7 @@ function PinModal({
         </p>
 
         {locked ? (
-          <p role="alert" style={{ color: '#FF7A6B', fontSize: 14, fontWeight: 700 }}>
+          <p role="alert" style={{ color: 'var(--hp-coral)', fontSize: 14, fontWeight: 700 }}>
             {t('kiosk.pin.lockedCountdown', 'Locked. Try again in')} {lockSecsRemaining}s
           </p>
         ) : (
@@ -844,7 +844,7 @@ function PinModal({
                 borderRadius: 10,
                 border: '1px solid rgba(255,255,255,0.15)',
                 background: 'rgba(255,255,255,0.07)',
-                color: '#F4ECDC',
+                color: 'var(--hp-cream-text)',
                 fontSize: 16,
                 outline: 'none',
                 boxSizing: 'border-box',
@@ -864,9 +864,9 @@ function PinModal({
                 width: '100%',
                 padding: '14px',
                 borderRadius: 10,
-                border: `1px solid ${error ? '#FF7A6B' : 'rgba(255,255,255,0.15)'}`,
+                border: `1px solid ${error ? 'var(--hp-coral)' : 'rgba(255,255,255,0.15)'}`,
                 background: 'rgba(255,255,255,0.07)',
-                color: '#F4ECDC',
+                color: 'var(--hp-cream-text)',
                 fontSize: 22,
                 letterSpacing: 8,
                 outline: 'none',
@@ -874,7 +874,7 @@ function PinModal({
                 marginBottom: error ? 8 : 16,
               }}
             />
-            {error && <p role="alert" style={{ color: '#FF7A6B', fontSize: 13, margin: '0 0 14px' }}>{error}</p>}
+            {error && <p role="alert" style={{ color: 'var(--hp-coral)', fontSize: 13, margin: '0 0 14px' }}>{error}</p>}
             <BigBtn onClick={onSubmit} disabled={!pin || !operator.trim()}>
               {t('kiosk.pin.enter', 'Enter')}
             </BigBtn>
@@ -885,7 +885,7 @@ function PinModal({
           <button
             type="button"
             onClick={onStaffExit}
-            style={{ marginTop: 10, width: '100%', minHeight: 44, padding: '10px', borderRadius: 10, border: '1px solid rgba(255,122,107,0.4)', background: 'rgba(255,122,107,0.1)', color: '#FF7A6B', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}
+            style={{ marginTop: 10, width: '100%', minHeight: 44, padding: '10px', borderRadius: 10, border: '1px solid rgba(255,122,107,0.4)', background: 'rgba(255,122,107,0.1)', color: 'var(--hp-coral)', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}
           >
             {t('kiosk.pin.exitKiosk', 'Exit kiosk mode')}
           </button>
@@ -913,7 +913,7 @@ function GeofenceErrorModal({ shelterName, onClose, titleId }: { shelterName: st
       style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.85)', zIndex: 20000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}
     >
       <div style={{ width: '100%', maxWidth: 360, background: '#1c3535', borderRadius: 18, padding: '24px 22px 20px', border: '1px solid rgba(255,122,107,0.3)' }}>
-        <h2 id={titleId} style={{ margin: '0 0 10px', color: '#FF7A6B', fontSize: 20, fontWeight: 700 }}>
+        <h2 id={titleId} style={{ margin: '0 0 10px', color: 'var(--hp-coral)', fontSize: 20, fontWeight: 700 }}>
           {t('kiosk.geofence.title', 'Outside shelter area')}
         </h2>
         <p style={{ margin: '0 0 18px', fontSize: 14, color: 'rgba(242,236,220,0.7)', lineHeight: 1.6 }}>

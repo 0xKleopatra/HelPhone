@@ -3,7 +3,7 @@
  * and verifies that critical search queries use the composite indexes
  * added in migrations/20260506000000_indexes.sql (via EXPLAIN).
  */
-import { query } from './connection.js';
+import { query } from './connection.ts';
 
 type QueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
 
@@ -87,6 +87,18 @@ export async function verifyIndexUsage(
   const usesExpectedIndex = expectedIndexes.some((idx) => plan.includes(idx));
   return { usesExpectedIndex, plan };
 }
+
+/**
+ * Index recommendations are advisory only. Schema changes must land as
+ * explicit append-only migrations (see migrations/20261221000000_event_identity_and_audit_offsets.sql
+ * for the event identity unique index). The optimizer never mutates production
+ * schema on its own.
+ */
+export const INDEX_RECOMMENDATION_POLICY = {
+  mutateSchema: false,
+  requireMigration: true,
+  rejectedAutomaticDrop: 'DROP INDEX is never issued by the scheduler; operators review recommendations.',
+};
 
 /** Drops an unused, non-primary-key index. Caller is responsible for confirming safety. */
 export async function dropUnusedIndex(indexName: string): Promise<void> {

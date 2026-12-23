@@ -18,6 +18,7 @@ import {
   getSustainabilityStats,
   getZonePrivacyPolicy,
   validateAegisZone,
+  executeGrantCascade,
 } from "../lib/contract";
 import { buildCampaignZone } from "../lib/privacy";
 import {
@@ -74,7 +75,7 @@ export function SustainabilityPanel({ stats }) {
         style={{
           fontSize: "10px",
           letterSpacing: "1.5px",
-          color: "#7fb8ba",
+          color: "var(--hp-teal-muted)",
           fontWeight: 900,
           marginBottom: "12px",
         }}
@@ -136,7 +137,7 @@ function CampaignCard({
   return (
     <div
       style={{
-        background: "#1c2c24",
+        background: "var(--hp-forest)",
         borderRadius: "16px",
         border: "1px solid rgba(255,255,255,0.08)",
         padding: "20px",
@@ -158,7 +159,7 @@ function CampaignCard({
             style={{
               fontSize: "10px",
               letterSpacing: "1.2px",
-              color: "#7fb8ba",
+              color: "var(--hp-teal-muted)",
               fontWeight: 900,
               marginBottom: "4px",
             }}
@@ -168,7 +169,7 @@ function CampaignCard({
           <div
             style={{
               fontSize: "12px",
-              color: "#F4ECDC",
+              color: "var(--hp-cream-text)",
               fontFamily: "'Courier New', monospace",
               wordBreak: "break-all",
             }}
@@ -197,10 +198,10 @@ function CampaignCard({
             fontSize: "10px",
             fontWeight: 700,
             color: isClaimed
-              ? "#FF7A6B"
+              ? "var(--hp-coral)"
               : remainingClaims > 0
-                ? "#3F8487"
-                : "#a2a586",
+                ? "var(--hp-teal)"
+                : "var(--hp-sage)",
           }}
         >
           {isClaimed ? "CLAIMED" : remainingClaims > 0 ? "ACTIVE" : "EMPTY"}
@@ -233,7 +234,7 @@ function CampaignCard({
           >
             BALANCE
           </div>
-          <div style={{ fontSize: "13px", color: "#F4ECDC", fontWeight: 700 }}>
+          <div style={{ fontSize: "13px", color: "var(--hp-cream-text)", fontWeight: 700 }}>
             {balanceFormatted} USDC
           </div>
         </div>
@@ -255,7 +256,7 @@ function CampaignCard({
           >
             PER CLAIM
           </div>
-          <div style={{ fontSize: "13px", color: "#FF7A6B", fontWeight: 700 }}>
+          <div style={{ fontSize: "13px", color: "var(--hp-coral)", fontWeight: 700 }}>
             {payoutFormatted} USDC
           </div>
         </div>
@@ -280,7 +281,7 @@ function CampaignCard({
           <div
             style={{
               fontSize: "13px",
-              color: "#7357FF",
+              color: "var(--hp-purple)",
               fontWeight: 700,
             }}
           >
@@ -304,7 +305,7 @@ function CampaignCard({
             borderRadius: "8px",
             border: "1px solid rgba(255,255,255,0.1)",
             background: "rgba(255,255,255,0.05)",
-            color: "#F4ECDC",
+            color: "var(--hp-cream-text)",
             fontSize: "13px",
             outline: "none",
           }}
@@ -328,8 +329,8 @@ function CampaignCard({
             background:
               contributing || !contributeAmount || Number(contributeAmount) <= 0
                 ? "rgba(115,87,255,0.3)"
-                : "#7357FF",
-            color: "#fff",
+                : "var(--hp-purple)",
+            color: "var(--hp-white)",
             fontSize: "12px",
             fontWeight: 700,
             cursor:
@@ -359,7 +360,16 @@ export default function VaultDashboard() {
   const [sustainability, setSustainability] = useState(null);
   const [treasury, setTreasury] = useState([]);
   const [treasuryLoading, setTreasuryLoading] = useState(true);
+  const [stateCostSummary, setStateCostSummary] = useState(null);
   const [zonePrivacy, setZonePrivacy] = useState(null);
+  const [cascadeProposalId, setCascadeProposalId] = useState("");
+  const [cascadeIncidentId, setCascadeIncidentId] = useState("");
+  const [cascadeAsset, setCascadeAsset] = useState("");
+  const [cascadeRecipient, setCascadeRecipient] = useState("");
+  const [cascadeAmount, setCascadeAmount] = useState("");
+  const [cascadeTxState, setCascadeTxState] = useState("idle");
+  const [cascadeError, setCascadeError] = useState(null);
+  const [opsSnapshot, setOpsSnapshot] = useState(null);
 
   // Real-time multi-asset treasury reserves (#541): refresh every 15s.
   useEffect(() => {
@@ -375,6 +385,47 @@ export default function VaultDashboard() {
     }
     refresh();
     const timer = setInterval(refresh, 15_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function refreshOps() {
+      try {
+        const res = await fetch("/health/ops", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled) setOpsSnapshot(data);
+      } catch {
+        // Ops metrics are advisory for the treasury panel.
+      }
+    }
+    refreshOps();
+    const timer = setInterval(refreshOps, 15_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function refreshCost() {
+      try {
+        const res = await fetch('/api/state/snapshots/latest');
+        if (!res.ok) return;
+        const data = await res.json();
+        const summary = data?.snapshot?.metadata?.costSummary || null;
+        if (!cancelled && summary) setStateCostSummary(summary);
+      } catch {
+        // static/local mode may not expose snapshot endpoint
+      }
+    }
+    refreshCost();
+    const timer = setInterval(refreshCost, 15_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -570,7 +621,7 @@ export default function VaultDashboard() {
             <Link
               to="/help"
               style={{
-                color: "#7fb8ba",
+                color: "var(--hp-teal-muted)",
                 textDecoration: "none",
                 fontSize: "12px",
                 fontWeight: 600,
@@ -580,7 +631,7 @@ export default function VaultDashboard() {
             </Link>
             <h1
               style={{
-                color: "#F4ECDC",
+                color: "var(--hp-cream-text)",
                 fontFamily: "'Instrument Serif',serif",
                 fontSize: "28px",
                 fontWeight: 400,
@@ -613,13 +664,13 @@ export default function VaultDashboard() {
                     width: "8px",
                     height: "8px",
                     borderRadius: "50%",
-                    background: "#3F8487",
+                    background: "var(--hp-teal)",
                   }}
                 />
                 <span
                   style={{
                     fontSize: "11px",
-                    color: "#3F8487",
+                    color: "var(--hp-teal)",
                     fontFamily: "'Courier New', monospace",
                   }}
                 >
@@ -635,7 +686,7 @@ export default function VaultDashboard() {
                   borderRadius: "10px",
                   border: "1px solid rgba(115,87,255,0.3)",
                   background: "rgba(115,87,255,0.1)",
-                  color: "#B3A6FF",
+                  color: "var(--hp-purple-soft)",
                   fontSize: "13px",
                   fontWeight: 700,
                   cursor: "pointer",
@@ -659,7 +710,7 @@ export default function VaultDashboard() {
                 messageType === "success"
                   ? "rgba(63,132,135,0.15)"
                   : "rgba(255,122,107,0.15)",
-              color: messageType === "success" ? "#3F8487" : "#FF7A6B",
+              color: messageType === "success" ? "var(--hp-teal)" : "var(--hp-coral)",
               border: `1px solid ${
                 messageType === "success"
                   ? "rgba(63,132,135,0.3)"
@@ -677,7 +728,7 @@ export default function VaultDashboard() {
             style={{
               fontSize: "10px",
               letterSpacing: "1.5px",
-              color: "#7fb8ba",
+              color: "var(--hp-teal-muted)",
               fontWeight: 900,
               marginBottom: "12px",
             }}
@@ -712,7 +763,7 @@ export default function VaultDashboard() {
               <div
                 style={{
                   fontSize: "15px",
-                  color: "#FF7A6B",
+                  color: "var(--hp-coral)",
                   fontWeight: 700,
                 }}
               >
@@ -742,7 +793,7 @@ export default function VaultDashboard() {
               <div
                 style={{
                   fontSize: "15px",
-                  color: "#7357FF",
+                  color: "var(--hp-purple)",
                   fontWeight: 700,
                 }}
               >
@@ -763,7 +814,7 @@ export default function VaultDashboard() {
             style={{
               fontSize: "10px",
               letterSpacing: "1.5px",
-              color: "#7fb8ba",
+              color: "var(--hp-teal-muted)",
               fontWeight: 900,
               marginBottom: "12px",
             }}
@@ -795,7 +846,7 @@ export default function VaultDashboard() {
                 borderRadius: "8px",
                 border: "1px solid rgba(255,255,255,0.1)",
                 background: "rgba(255,255,255,0.05)",
-                color: "#F4ECDC",
+                color: "var(--hp-cream-text)",
                 fontSize: "13px",
                 fontFamily: "'Courier New', monospace",
                 outline: "none",
@@ -812,8 +863,8 @@ export default function VaultDashboard() {
                 background:
                   loading || !searchId.trim()
                     ? "rgba(115,87,255,0.3)"
-                    : "#7357FF",
-                color: "#fff",
+                    : "var(--hp-purple)",
+                color: "var(--hp-white)",
                 fontSize: "13px",
                 fontWeight: 700,
                 cursor: loading || !searchId.trim() ? "not-allowed" : "pointer",
@@ -831,7 +882,7 @@ export default function VaultDashboard() {
               style={{
                 fontSize: "10px",
                 letterSpacing: "1.5px",
-                color: "#7fb8ba",
+                color: "var(--hp-teal-muted)",
                 fontWeight: 900,
                 marginBottom: "12px",
               }}
@@ -881,7 +932,55 @@ export default function VaultDashboard() {
             </p>
           </div>
         )}
-        <TreasuryPanel rows={treasury} loading={treasuryLoading} />
+        <form
+          aria-label="Execute grant cascade"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (!walletAddress) {
+              setCascadeError({ message: "Connect your wallet first." });
+              setCascadeTxState("failed");
+              return;
+            }
+            setCascadeTxState("pending");
+            setCascadeError(null);
+            try {
+              const result = await executeGrantCascade(cascadeProposalId, {
+                wallet: StellarWalletsKit,
+                signer: walletAddress,
+                incidentId: Number(cascadeIncidentId),
+                asset: cascadeAsset.trim(),
+                recipient: cascadeRecipient.trim(),
+                amount: cascadeAmount.trim(),
+              });
+              setCascadeTxState(result.confirmed ? "success" : "submitted");
+            } catch (err) {
+              setCascadeTxState("failed");
+              setCascadeError(err);
+            }
+          }}
+          style={{ ...cardStyle, marginBottom: "12px" }}
+        >
+          <h2 style={{ margin: "0 0 12px", fontSize: "16px" }}>Grant cascade</h2>
+          <input aria-label="Proposal id" placeholder="Proposal id" value={cascadeProposalId} onChange={(e) => setCascadeProposalId(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <input aria-label="Incident id" placeholder="Incident id" value={cascadeIncidentId} onChange={(e) => setCascadeIncidentId(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <input aria-label="Asset contract" placeholder="Asset contract (C…)" value={cascadeAsset} onChange={(e) => setCascadeAsset(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <input aria-label="Recipient" placeholder="Recipient (G…)" value={cascadeRecipient} onChange={(e) => setCascadeRecipient(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <input aria-label="Amount" placeholder="Amount (stroops)" value={cascadeAmount} onChange={(e) => setCascadeAmount(e.target.value)} style={{ width: "100%", marginBottom: "8px" }} />
+          <button type="submit" disabled={cascadeTxState === "pending"}>
+            {cascadeTxState === "pending" ? "Executing…" : "Execute cascade"}
+          </button>
+        </form>
+        <TreasuryPanel
+          rows={treasury}
+          loading={treasuryLoading}
+          stateCostSummary={stateCostSummary}
+          cascade={cascadeProposalId ? {
+            proposalId: cascadeProposalId,
+            txState: cascadeTxState,
+            error: cascadeError,
+          } : null}
+          ops={opsSnapshot}
+        />
         <OracleQuoteForm getQuote={getOracleQuote} />
       </div>
     </div>

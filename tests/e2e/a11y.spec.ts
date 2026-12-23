@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { test, expect } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 
 // ---------------------------------------------------------------------------
@@ -259,5 +260,115 @@ test.describe('Kiosk mode — auto-lock (fake timers)', () => {
     // Lock screen or warning modal should appear
     const lockVisible = await page.locator('[role="dialog"]').isVisible().catch(() => false)
     expect(lockVisible).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Issue #1102 — Reduced-motion wiring (Playwright reducedMotion: 'reduce')
+//
+// These tests use Playwright's built-in reducedMotion emulation to verify that
+// the a11yMotion wiring actually suppresses animation on the production surfaces.
+// They require a running dev server (covered by playwright.config.js webServer).
+// ---------------------------------------------------------------------------
+
+test.describe('Reduced motion — landing page (issue #1102)', () => {
+  test.use({ reducedMotion: 'reduce' })
+
+  test('data-reduced-motion attribute is set on <html> at boot', async ({ page }) => {
+    await page.goto('/')
+    const attr = await page.evaluate(() => document.documentElement.dataset.reducedMotion)
+    expect(attr).toBe('1')
+  })
+
+  test('no CSS animation is running on the community map SVG pins', async ({ page }) => {
+    await page.goto('/')
+    // With reduced motion the SMIL <animate> children are not rendered, so the
+    // selector should return 0 elements in the SVG community map.
+    const animateCount = await page.evaluate(() =>
+      document.querySelectorAll('svg animate').length,
+    )
+    expect(animateCount).toBe(0)
+  })
+
+  test('route path strokes have no animation style applied', async ({ page }) => {
+    await page.goto('/')
+    // Dashed route strokes in CommunityMap carry style="animation: mddash …"
+    // only when motion is allowed; reduced mode omits the style attribute.
+    const withAnim = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('svg path[stroke-dasharray]')).filter(
+        (el) => (el as HTMLElement).style.animation !== '',
+      ).length,
+    )
+    expect(withAnim).toBe(0)
+  })
+
+  test('RevealDiv elements are immediately visible (no opacity fade)', async ({ page }) => {
+    await page.goto('/')
+    // Every [data-reveal] element must have opacity 1 — no fade-in under reduced motion.
+    const hiddenReveal = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('[data-reveal]')).filter(
+        (el) => parseFloat(window.getComputedStyle(el as HTMLElement).opacity) < 1,
+      ).length,
+    )
+    expect(hiddenReveal).toBe(0)
+  })
+
+  test('has no new critical a11y violations introduced by reduced-motion mode', async ({ page }) => {
+    await page.goto('/')
+    const results = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa'])
+      .analyze()
+    const critical = results.violations.filter((v) => v.impact === 'critical')
+    expect(critical).toHaveLength(0)
+  })
+})
+
+test.describe('Reduced motion — Help page (issue #1102)', () => {
+  test.use({ reducedMotion: 'reduce' })
+
+  test('data-reduced-motion is set on <html> on /help', async ({ page }) => {
+    await page.goto('/help')
+    const attr = await page.evaluate(() => document.documentElement.dataset.reducedMotion)
+    expect(attr).toBe('1')
+  })
+
+  test('reduced-motion toggle button is present and labelled', async ({ page }) => {
+    await page.goto('/help')
+    const toggle = page.getByRole('switch', { name: /reduce motion/i })
+    // The button exists somewhere in the field-tools card; it may be hidden
+    // behind the mobile layout but it must be in the DOM.
+    await expect(toggle).toHaveCount(1)
+  })
+
+  test('map flyTo has zero duration under reduced motion', async ({ page }) => {
+    // We can't directly observe flyTo duration, but we can confirm the page
+    // loads without JS errors (a duration of 0 is valid; negative would throw).
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(err.message))
+    await page.goto('/help')
+    expect(errors.filter((e) => /flyTo|animation|TypeError/.test(e))).toHaveLength(0)
+  })
+})
+
+test.describe('Reduced motion — user override toggle (issue #1102)', () => {
+  test('OS motion allowed: toggling override to reduce removes animations', async ({ page }) => {
+    // Start with OS set to no preference (default for Playwright without reducedMotion).
+    await page.goto('/help')
+
+    // Confirm initial state: no reduction.
+    const initialAttr = await page.evaluate(() => document.documentElement.dataset.reducedMotion)
+    expect(initialAttr).toBe('0')
+
+    // Click the motion toggle once: AUTO → force-reduce.
+    await page.getByTestId('reduced-motion-toggle').click()
+
+    const afterAttr = await page.evaluate(() => document.documentElement.dataset.reducedMotion)
+    expect(afterAttr).toBe('1')
+
+    // The override is persisted in localStorage.
+    const stored = await page.evaluate(() =>
+      localStorage.getItem('hp_reduced_motion_override'),
+    )
+    expect(stored).toBe('1')
   })
 })

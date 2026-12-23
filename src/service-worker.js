@@ -181,17 +181,138 @@ async function evictTileOrEphemeralCaches() {
   await assetManager.evictUnderPressure();
   const tileCache = await caches.open(TILES_CACHE_NAME).catch(() => null);
   if (tileCache) {
-    const keys = await tileCache.keys();
-    for (const k of keys.slice(0, Math.min(10, keys.length))) {
-      await tileCache.delete(k);
-    }
+    // ISP-019: free expired / least-recent tiles OUTSIDE incident zones. The
+    // old trim dropped the first 10 keys in insertion order, which could be
+    // the active incident's tiles.
+    const zones = await loadIncidentZones(caches);
+    await trimTileCache(tileCache, zones, { extraToFree: 10 });
   }
 }
 
-async function safeCachePut(cache, request, response, tier = "frequent") {
+// ISP-019: keep the tile cache within budget without evicting incident-zone
+// tiles. Runs at most once a minute, after a tile is stored.
+let lastTileTrimAt = 0;
+async function maybeTrimTiles(cache) {
+  const now = Date.now();
+  if (now - lastTileTrimAt < 60_000) return;
+  lastTileTrimAt = now;
+  const count = (await cache.keys()).length;
+  if (count <= TILE_MAX_ENTRIES) return;
+  await trimTileCache(cache, await loadIncidentZones(caches));
+}
+
+async function broadcastMapFreshness() {
   try {
-    const blob = await response.clone().blob();
+    const snapshot = await mapFreshnessSnapshot(caches, { tileCacheName: TILES_CACHE_NAME });
+    await postToAllClients({ type: "MAP_FRESHNESS", snapshot });
+  } catch {
+    // freshness reporting must never break the fetch path
+  }
+}
+
+const tileResponseAcceptable = (res) => {
+  const contentType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const contentLength = parseInt(res.headers.get("content-length") || "0", 10);
+  return (
+    (ALLOWED_TILE_MIMES.includes(contentType) || contentType.includes("protobuf") || contentType.includes("vector-tile")) &&
+    contentLength <= 1024 * 1024
+  );
+};
+
+// ISP-019: the road network is versioned. The manifest is network-first; each
+// version lives in its own cache, so an old cache key never answers for a new
+// version, and superseded versions are purged only after the new one is held.
+async function fetchRoadNetworkManifest(request) {
+  const meta = await caches.open(MAP_META_CACHE);
+  try {
+    const res = await fetch(request, { cache: "no-store" });
+    if (res.ok) {
+      await meta.put(ROAD_NETWORK_MANIFEST_PATH, await stampCachedAt(res.clone()));
+      return res;
+    }
+    return (await meta.match(ROAD_NETWORK_MANIFEST_PATH)) || res;
+  } catch {
+    const cached = await meta.match(ROAD_NETWORK_MANIFEST_PATH);
+    if (cached) return cached;
+    throw new TypeError("road network manifest unavailable offline");
+  }
+}
+
+async function fetchVersionedRoadNetwork(request, pathname) {
+  const version = versionOfRoadNetworkPath(pathname);
+  const cache = await caches.open(roadNetworkCacheName(version));
+  const cached = await cache.match(pathname);
+  if (cached) return cached;
+  const res = await fetch(request);
+  if (res.ok) {
+    await cache.put(pathname, await stampCachedAt(res.clone()));
+    const purged = await purgeSupersededRoadNetworks(caches, version);
+    if (purged.length) void broadcastMapFreshness();
+  }
+  return res;
+}
+
+/** Network-first with cache fallback, for data that must not go stale forever. */
+async function networkFirstData(request) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const res = await fetch(request);
+    if (res.ok) await cache.put(request, await stampCachedAt(res.clone()));
+    return res;
+  } catch {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    throw new TypeError("offline and not cached");
+  }
+}
+
+/** ISP-019: a disaster update moves clients to the newest graph and refreshes zone tiles. */
+async function applyDisasterUpdate(data) {
+  const previous = await loadIncidentZones(caches);
+  const zones = Array.isArray(data.zones) ? await saveIncidentZones(caches, data.zones) : previous;
+  const changed = zones.filter((zone) => {
+    const before = previous.find((p) => p.id === zone.id);
+    return !before || before.version !== zone.version || data.refreshAll === true;
+  });
+  for (const zone of changed) {
+    const result = await refreshIncidentArea(caches, {
+      tileCacheName: TILES_CACHE_NAME,
+      zoneId: zone.id,
+      fetchImpl: (input, init) => fetch(input, init),
+      accept: tileResponseAcceptable,
+    });
+    await postToAllClients({ type: "INCIDENT_AREA_REFRESHED", ...result });
+  }
+  try {
+    const manifestRes = await fetchRoadNetworkManifest(new Request(ROAD_NETWORK_MANIFEST_PATH));
+    const manifest = parseRoadNetworkManifest(await manifestRes.json());
+    if (manifest) await fetchVersionedRoadNetwork(new Request(manifest.file), manifest.file);
+  } catch {
+    // offline: keep routing on the cached version; the badge shows its age
+  }
+  await broadcastMapFreshness();
+}
+
+async function safeCachePut(cache, request, response, tier = "frequent", integrity = null) {
+  try {
     const url = typeof request === "string" ? request : request.url;
+
+    // #898: Reject opaque responses (cannot verify content)
+    if (isOpaqueResponse(response)) {
+      await quarantineResponse(url, "opaque-response");
+      return;
+    }
+
+    // #898: Verify integrity if provided
+    if (integrity) {
+      const verified = await verifyCachedResponse(response, integrity);
+      if (!verified.valid) {
+        await quarantineResponse(url, verified.reason || "hash-mismatch");
+        return;
+      }
+    }
+
+    const blob = await response.clone().blob();
     const priority = tier === "critical" ? 0 : tier === "frequent" ? 1 : 2;
     await assetManager.cacheAsset(
       { url, size: blob.size, type: tier, hash: "", priority },
@@ -210,6 +331,10 @@ async function safeCachePut(cache, request, response, tier = "frequent") {
           // Critical asset still held in AssetManager persistent tier
         }
       }
+    } else {
+      // Other errors: log and potentially quarantine
+      const url = typeof request === "string" ? request : request.url;
+      await quarantineResponse(url, "cache-put-failed");
     }
   }
 }
@@ -244,6 +369,9 @@ self.addEventListener("activate", (event) => {
             // Offline routing tiles (#893) are versioned and verified by the
             // app; a service worker update must not wipe them.
             !cacheName.startsWith("helphone-routing-tiles-") &&
+            // ISP-019: versioned road network + map freshness metadata.
+            !cacheName.startsWith(ROAD_NETWORK_CACHE_PREFIX) &&
+            cacheName !== MAP_META_CACHE &&
             // Offline map tile bundles (#896) manage their own versions.
             !cacheName.startsWith(OFFLINE_TILE_CACHE_PREFIX)
           ) {
@@ -268,6 +396,22 @@ self.addEventListener("fetch", (event) => {
     /\.hmr(?:\.json)?$/.test(url.pathname) // HMR manifest
   ) {
     return; // Let fetch proceed normally, don't cache
+  }
+
+  if (
+    request.method === "GET" &&
+    url.origin === self.location.origin &&
+    /\/zk-assets\/aegis\.manifest\.json$/.test(url.pathname)
+  ) {
+    event.respondWith((async () => {
+      const cache = await caches.open("helphone-zk-assets-v1");
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (response.ok) await safeCachePut(cache, request, response.clone(), "critical");
+      return response;
+    })());
+    return;
   }
 
   if (
@@ -301,6 +445,24 @@ self.addEventListener("fetch", (event) => {
   ) {
     event.respondWith(offlineTiles.handle(url.pathname).then((res) => res || fetch(request)));
     return;
+  }
+
+  if (request.method === "GET" && url.origin === self.location.origin) {
+    if (url.pathname === ROAD_NETWORK_MANIFEST_PATH) {
+      event.respondWith(fetchRoadNetworkManifest(request));
+      return;
+    }
+    if (isVersionedRoadNetworkPath(url.pathname)) {
+      event.respondWith(fetchVersionedRoadNetwork(request, url.pathname));
+      return;
+    }
+    // ISP-019: the legacy graph and other /data JSON (zones, places) used to be
+    // cache-first forever. Network-first keeps them current online and still
+    // serves the cached copy offline.
+    if (url.pathname === ROAD_NETWORK_LEGACY_PATH || /^\/data\/[^/]+\.json$/.test(url.pathname)) {
+      event.respondWith(networkFirstData(request));
+      return;
+    }
   }
 
   if (url.pathname === "/") {
@@ -359,7 +521,9 @@ self.addEventListener("fetch", (event) => {
               const isOversized = contentLength > 1024 * 1024;
 
               if (isAllowedMime && !isOversized) {
-                await safeCachePut(cache, request, networkResponse.clone(), "frequent");
+                // ISP-019: stamp the time it was cached so its age is known.
+                await safeCachePut(cache, request, await stampCachedAt(networkResponse.clone()), "frequent");
+                await maybeTrimTiles(cache);
               } else {
                 const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
                 clients.forEach((c) =>
@@ -419,6 +583,28 @@ self.addEventListener("fetch", (event) => {
     }
   }
 
+  // ADR-020: dispatch overload is a protocol signal, not an offline condition.
+  // Never cache it; forward it to clients so they enter bounded polling mode.
+  if (url.pathname.startsWith("/api/dispatch")) {
+    event.respondWith(
+      (async () => {
+        const response = await fetch(request);
+        if (response.status === 503 || response.headers.get("X-Overloaded") === "1") {
+          await notifyDispatchOverload(response);
+        } else {
+          await notifyDispatchRecovered();
+        }
+        return response;
+      })().catch(() => {
+        return new Response(
+          JSON.stringify({ message: "Offline", description: "You are currently offline." }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(request).catch(() => {
       return caches.match(request).then((response) => {
@@ -445,6 +631,27 @@ self.addEventListener("fetch", (event) => {
 self.addEventListener("message", (event) => {
   const data = event.data || {};
 
+  // ADR-020: clients that detect overload themselves tell the SW so every tab
+  // converges on the same degraded state, then recover as one.
+  if (data.type === "DISPATCH_OVERLOADED" || data.type === "DISPATCH_RECOVERED") {
+    event.waitUntil(
+      (async () => {
+        if (data.type === "DISPATCH_OVERLOADED") {
+          dispatchDegraded = true;
+          await postToAllClients({
+            type: "DISPATCH_OVERLOADED",
+            degraded: true,
+            retryAfterMs: data.retryAfterMs || DISPATCH_POLL_CEILING_MS,
+            at: Date.now(),
+          });
+        } else {
+          await notifyDispatchRecovered();
+        }
+      })(),
+    );
+    return;
+  }
+
   // #896: package an incident zone's map tiles for offline use.
   if (data.type === "OFFLINE_TILES_INSTALL" && typeof data.zone === "string") {
     event.waitUntil(
@@ -455,6 +662,32 @@ self.addEventListener("message", (event) => {
         .then((result) => postToAllClients({ type: "OFFLINE_TILES_INSTALLED", ...result }))
         .catch((err) => postToAllClients({ type: "OFFLINE_TILES_FAILED", zone: data.zone, message: err.message })),
     );
+    return;
+  }
+
+  // ISP-019 (#688): incident zones pin their tiles and get targeted refreshes.
+  if (data.type === "INCIDENT_ZONES_UPDATE" || data.type === "DISASTER_UPDATE") {
+    event.waitUntil(applyDisasterUpdate(data));
+    return;
+  }
+
+  if (data.type === "REFRESH_INCIDENT_AREA" && typeof data.zoneId === "string") {
+    event.waitUntil(
+      refreshIncidentArea(caches, {
+        tileCacheName: TILES_CACHE_NAME,
+        zoneId: data.zoneId,
+        fetchImpl: (input, init) => fetch(input, init),
+        accept: tileResponseAcceptable,
+      })
+        .then((result) => postToAllClients({ type: "INCIDENT_AREA_REFRESHED", ...result }))
+        .then(() => broadcastMapFreshness())
+        .catch((err) => postToAllClients({ type: "INCIDENT_AREA_REFRESH_FAILED", zoneId: data.zoneId, message: err.message })),
+    );
+    return;
+  }
+
+  if (data.type === "GET_MAP_FRESHNESS") {
+    event.waitUntil(broadcastMapFreshness());
     return;
   }
 

@@ -11,11 +11,23 @@
 
 echo ""
 echo "┌─────────────────────────────────────────────────────────────────┐"
-echo "│  HelPhone pre-commit gate  (lint → type-check)                  │"
+echo "│  HelPhone pre-commit gate  (registry → lint → type-check)       │"
 echo "└─────────────────────────────────────────────────────────────────┘"
 
 echo ""
-echo "▶  Step 1/2 · lint-staged (ESLint + auto-fix on staged files)"
+echo "▶  Step 1/3 · prototype registry (node scripts/check-prototypes.mjs)"
+echo "   If this fails: update docs/prototype-registry.json (see docs/prototype-registry.md)"
+npm run --silent check:prototypes
+REGISTRY_EXIT=$?
+if [ $REGISTRY_EXIT -ne 0 ]; then
+  echo ""
+  echo "✗ Prototype registry check failed (exit $REGISTRY_EXIT)"
+  echo "  A module's wiring changed; update its registry entry and commit again."
+  exit $REGISTRY_EXIT
+fi
+
+echo ""
+echo "▶  Step 2/3 · lint-staged (ESLint + auto-fix on staged files)"
 echo "   If this fails: npx eslint <file> --fix, then git add <file>"
 npx lint-staged
 LINT_EXIT=$?
@@ -28,7 +40,7 @@ if [ $LINT_EXIT -ne 0 ]; then
 fi
 
 echo ""
-echo "▶  Step 2/2 · TypeScript type-check (tsc --noEmit)"
+echo "▶  Step 3/3 · TypeScript type-check (tsc --noEmit)"
 echo "   If this fails: check the error location, fix the type error, re-commit"
 echo "   Common fixes: explicit return types, missing imports, strict null checks"
 npx tsc --noEmit

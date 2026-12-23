@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "bytes": 4431,
+  "sha256": "fe9ec7933217ef13bc9ec86f1cde16523d46d133bcde0f08950cb93fb647868e",
+  "chunks": [
+    {
+      "file": "aegis.chunk0000",
+      "bytes": 4431,
+      "sha256": "fe9ec7933217ef13bc9ec86f1cde16523d46d133bcde0f08950cb93fb647868e"
+    }
+  ]
+}

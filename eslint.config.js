@@ -28,6 +28,31 @@
 
 import js from '@eslint/js'
 import babelParser from '@babel/eslint-parser'
+import { createRequire } from 'node:module'
+
+// ── Raw hex colours (#1094) ─────────────────────────────────────────────────
+// New files must use var(--hp-*) or src/theme/tokens.ts. Files listed in
+// config/hex-allowlist.json are exempt here; their counts are ratcheted by
+// scripts/check-hex-colors.mjs.
+const hexAllowlist = Object.keys(createRequire(import.meta.url)('./config/hex-allowlist.json'))
+
+const HEX_COLOUR = /(?<![\w&])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-zA-Z_-])/
+const noRawHex = {
+  meta: {
+    type: 'problem',
+    messages: { hex: 'Raw hex colour: use var(--hp-*) or src/theme/tokens.ts (see docs/onboarding-ladder.md).' },
+    schema: [],
+  },
+  create(context) {
+    const check = (node, text) => {
+      if (HEX_COLOUR.test(text)) context.report({ node, messageId: 'hex' })
+    }
+    return {
+      Literal: (node) => typeof node.value === 'string' && check(node, node.value),
+      TemplateElement: (node) => check(node, node.value.raw),
+    }
+  },
+}
 
 export default [
   {
@@ -90,7 +115,7 @@ export default [
       'no-implied-eval': 'error',
       'no-new-func': 'error',
 
-      // ── Twin modules (#901, docs/adr/ADR-027) ──────────────────────────────
+      // ── Twin modules (#901 batch 1, #1073 batch 2, docs/adr/ADR-027) ──────
       // These modules used to exist as both .js and .ts. Vite ran one twin
       // while tsc checked the other. Each now has one canonical file; importing
       // a removed twin by explicit extension is an error, so it cannot quietly
@@ -110,6 +135,21 @@ export default [
             { regex: '(^|/)lib/zk\\.jsx?$', message: 'Removed twin (ADR-027): import lib/zk (zk.ts).' },
             { regex: '(^|/)base64Utils\\.tsx?$', message: 'Removed twin (ADR-027): import ./base64Utils.js.' },
             { regex: '(^|/)routes/health\\.tsx?$', message: 'Removed twin (ADR-027): import ./routes/health.js.' },
+            // ── Batch 2 (#1073) ──────────────────────────────────────────────
+            { regex: '(^|/)db/connection\\.js$', message: 'Removed twin (ADR-027 batch 2): import db/connection (connection.ts).' },
+            { regex: '(^|/)db/indexOptimizer\\.js$', message: 'Removed twin (ADR-027 batch 2): import db/indexOptimizer (indexOptimizer.ts).' },
+            { regex: '(^|/)db/maintenance\\.js$', message: 'Removed twin (ADR-027 batch 2): import db/maintenance (maintenance.ts).' },
+            { regex: '(^|/)db/migrator\\.js$', message: 'Removed twin (ADR-027 batch 2): import db/migrator (migrator.ts).' },
+            { regex: '(^|/)db/poolManager\\.js$', message: 'Removed twin (ADR-027 batch 2): import db/poolManager (poolManager.ts).' },
+            { regex: '(^|/)lib/redis\\.js$', message: 'Removed twin (ADR-027 batch 2): import lib/redis (redis.ts).' },
+            { regex: '(^|/)middleware/compression\\.js$', message: 'Removed twin (ADR-027 batch 2): import middleware/compression (compression.ts).' },
+            { regex: '(^|/)middleware/cors\\.js$', message: 'Removed twin (ADR-027 batch 2): import middleware/cors (cors.ts).' },
+            { regex: '(^|/)middleware/keepAlive\\.js$', message: 'Removed twin (ADR-027 batch 2): import middleware/keepAlive (keepAlive.ts).' },
+            { regex: '(^|/)middleware/logger\\.js$', message: 'Removed twin (ADR-027 batch 2): import middleware/logger (logger.ts).' },
+            { regex: '(^|/)middleware/metrics\\.js$', message: 'Removed twin (ADR-027 batch 2): import middleware/metrics (metrics.ts).' },
+            { regex: '(^|/)middleware/whitelist\\.js$', message: 'Removed twin (ADR-027 batch 2): import middleware/whitelist (whitelist.ts).' },
+            { regex: '(^|/)routes/events\\.js$', message: 'Removed twin (ADR-027 batch 2): import routes/events (events.ts).' },
+            { regex: '(^|/)lib/imageProcessor\\.js$', message: 'Removed twin (ADR-027 batch 2): import lib/imageProcessor (imageProcessor.ts).' },
           ],
         },
       ],
@@ -172,5 +212,11 @@ export default [
         },
       ],
     },
+  },
+  {
+    files: ['src/**/*.{js,jsx,ts,tsx}'],
+    ignores: ['src/theme/tokens.ts', 'src/styles/themeEngine.ts', ...hexAllowlist],
+    plugins: { helphone: { rules: { 'no-raw-hex': noRawHex } } },
+    rules: { 'helphone/no-raw-hex': 'error' },
   },
 ]

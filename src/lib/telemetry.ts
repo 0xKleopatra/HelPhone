@@ -11,6 +11,14 @@
  */
 
 import { trace, context, SpanStatusCode } from '@opentelemetry/api';
+import {
+  formatTraceparent,
+  parseTraceparent,
+  traceHeaders as wireTraceHeaders,
+  traceIdsFromTraceparent,
+  unwrapFromWorker as wireUnwrapFromWorker,
+  wrapForWorker as wireWrapForWorker,
+} from './traceWire.js';
 
 import {
   RingBuffer,
@@ -33,6 +41,11 @@ import {
   type AggregatedTelemetry,
   type TelemetryEvent,
 } from './telemetryRedactor';
+
+// ADR-014 follow-up: binary map-frame transport (extends, not replaces, the
+// pipeline above). Kept in this module so consumers have one telemetry entry.
+import { verifyFrame } from './telemetryFrame.js';
+import type { Frame as MapFrame } from '../schemas/telemetry_generated.js';
 
 export type TelemetryDropReason =
   | RingDropReason
@@ -592,6 +605,90 @@ function spanIdFor(seq: number): string {
 
 const tracer = trace.getTracer('helphone');
 
+// #791: the trace id recorded on the IDB crash draft must be the same one the
+// HTTP/worker hops carry. sessionStorage is the fallback when no span is
+// active (e.g. a draft autosave between dispatches).
+const TRACE_ID_KEY = 'otel_trace_id'
+const SPAN_ID_KEY = 'otel_span_id'
+
+function storage(): Storage | null {
+  try {
+    return typeof sessionStorage === 'undefined' ? null : sessionStorage
+  } catch {
+    return null
+  }
+}
+
+function rememberTrace(traceparent: string | null | undefined): void {
+  const ids = traceIdsFromTraceparent(traceparent)
+  const store = storage()
+  if (!ids || !store) return
+  try {
+    store.setItem(TRACE_ID_KEY, ids.traceId)
+    store.setItem(SPAN_ID_KEY, ids.spanId)
+  } catch {}
+}
+
+function storedTraceparent(): string | null {
+  const store = storage()
+  if (!store) return null
+  try {
+    const traceId = store.getItem(TRACE_ID_KEY)
+    const spanId = store.getItem(SPAN_ID_KEY)
+    return traceId && spanId ? formatTraceparent({ traceId, spanId }) : null
+  } catch {
+    return null
+  }
+}
+
+function traceparentFromSpanContext(ctx: { traceId: string; spanId: string; traceFlags: number | string }): string {
+  const flags = typeof ctx.traceFlags === 'string'
+    ? ctx.traceFlags
+    : Number(ctx.traceFlags).toString(16).padStart(2, '0')
+  return formatTraceparent({ traceId: ctx.traceId, spanId: ctx.spanId, flags })
+}
+
+/** Active OTel span, or the last trace remembered on this tab. */
+function activeTraceparent(): string | null {
+  const span = trace.getActiveSpan()
+  if (span) {
+    const traceparent = traceparentFromSpanContext(span.spanContext())
+    if (parseTraceparent(traceparent)) return traceparent
+  }
+  return storedTraceparent()
+}
+
+/** Trace ids for crash dumps (#791). Null when this tab has no trace yet. */
+export function currentTraceIds(): { traceId: string; spanId: string } | null {
+  return traceIdsFromTraceparent(activeTraceparent())
+}
+
+/**
+ * PWA → HTTP hop. Adds a child `traceparent` to outgoing request headers and
+ * remembers it so a crash dump joins to the same trace.
+ */
+export function traceHeaders(headers: Record<string, string> = {}): Record<string, string> {
+  const next = wireTraceHeaders(headers, activeTraceparent() ?? undefined)
+  rememberTrace(next.traceparent)
+  return next
+}
+
+/** Main thread → worker hop (#791). */
+export function wrapForWorker<T extends Record<string, unknown>>(message: T): T & Record<string, unknown> {
+  return wireWrapForWorker(message, activeTraceparent() ?? undefined) as T & Record<string, unknown>
+}
+
+/** Worker → main-thread hop (#791): records the worker span as a link. */
+export function unwrapFromWorker<T extends Record<string, unknown>>(message: T): {
+  message: T
+  trace: { v: number; traceId: string; spanId: string; traceparent: string; links: Array<{ traceId: string; spanId: string }> } | null
+} {
+  return wireUnwrapFromWorker(message) as {
+    message: T
+    trace: { v: number; traceId: string; spanId: string; traceparent: string; links: Array<{ traceId: string; spanId: string }> } | null
+  }
+}
+
 export interface ErrorContext {
   source: string;
   component?: string;
@@ -603,7 +700,7 @@ export interface ErrorContext {
 /**
  * Record an error with OTel context (Issue #746)
  */
-export function recordError(error: Error, ctx: ErrorContext = {}): void {
+export function recordError(error: Error, ctx: ErrorContext = { source: 'unknown' }): void {
   const span = tracer.startSpan('error.record');
 
   try {
@@ -615,12 +712,10 @@ export function recordError(error: Error, ctx: ErrorContext = {}): void {
       span.setAttribute(key, String(value));
     });
 
-    // Store trace ID for linking
+    // Store trace + span ids for linking crash dumps and later hops (#791)
+    rememberTrace(traceparentFromSpanContext(span.spanContext()));
     const activeSpan = trace.getActiveSpan();
-    if (activeSpan) {
-      const traceId = activeSpan.spanContext().traceId;
-      sessionStorage.setItem('otel_trace_id', traceId);
-    }
+    if (activeSpan) rememberTrace(traceparentFromSpanContext(activeSpan.spanContext()));
   } finally {
     span.end();
   }
@@ -798,6 +893,36 @@ export function clearLongTaskTelemetryEvents(): void {
   longTaskTelemetryBuffer.length = 0;
 }
 
+let offlineGapCleanup: (() => void) | null = null;
+
+/** Record connectivity outage duration without including user or location data. */
+export function trackOfflineGap(): () => void {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return () => {}
+  if (offlineGapCleanup) return offlineGapCleanup
+
+  let offlineAt = navigator.onLine ? null : Date.now()
+  const onOffline = () => {
+    offlineAt ??= Date.now()
+  }
+  const onOnline = () => {
+    if (offlineAt === null) return
+    const durationMs = Math.max(0, Date.now() - offlineAt)
+    offlineAt = null
+    const span = tracer.startSpan('connectivity.offline_gap')
+    span.setAttribute('connectivity.offline_duration_ms', durationMs)
+    span.end()
+  }
+
+  window.addEventListener('offline', onOffline)
+  window.addEventListener('online', onOnline)
+  offlineGapCleanup = () => {
+    window.removeEventListener('offline', onOffline)
+    window.removeEventListener('online', onOnline)
+    offlineGapCleanup = null
+  }
+  return offlineGapCleanup
+}
+
 /**
  * Track video performance metrics (Issue #745)
  */
@@ -839,6 +964,42 @@ export function trackSorobanState(
 }
 
 /**
+ * Record a realised ETA observation for the predictiveEtaV2 calibration loop
+ * (ADR-022, issue #1062). Coordinates are bucketed to 0.1° to avoid PII;
+ * no request id or wallet address is ever included.
+ */
+export interface EtaRealizedEvent {
+  /** Estimated minimum minutes at dispatch time. */
+  estimatedMinMin: number
+  /** Estimated maximum minutes at dispatch time. */
+  estimatedMaxMin: number
+  /** Actual elapsed minutes to on-scene arrival. */
+  actualMinutes: number
+  /** Latitude bucketed to 0.1°. */
+  latBucket: number
+  /** Longitude bucketed to 0.1°. */
+  lngBucket: number
+  /** Whether the estimate was produced by the predictiveEtaV2 path. */
+  predictive: boolean
+}
+
+export function recordEtaRealized(event: EtaRealizedEvent): void {
+  const span = tracer.startSpan('eta.realized')
+  try {
+    span.setAttributes({
+      'eta.estimated_min_min': event.estimatedMinMin,
+      'eta.estimated_max_min': event.estimatedMaxMin,
+      'eta.actual_minutes': event.actualMinutes,
+      'eta.lat_bucket': Math.round(event.latBucket * 10) / 10,
+      'eta.lng_bucket': Math.round(event.lngBucket * 10) / 10,
+      'eta.predictive': event.predictive,
+    })
+  } finally {
+    span.end()
+  }
+}
+
+/**
  * Start a blob-worker operation trace (Issue #746)
  */
 export function startBlobWorkerTrace(operationId: string): () => void {
@@ -860,3 +1021,92 @@ export function startBlobWorkerTrace(operationId: string): () => void {
 }
 
 export default TelemetryPipeline;
+
+// ---------------------------------------------------------------------------
+// Binary map-frame WebSocket client (ADR-014 follow-up 2, this PR).
+// Low-rate APIs stay JSON; high-rate positions arrive as HPTL FlatBuffers.
+// ---------------------------------------------------------------------------
+
+export interface TelemetryConfig {
+  transport: string
+  endpoint: string
+  binaryType: 'arraybuffer'
+  fileIdentifier: string
+  maxObjectsPerFrame: number
+  maxFrameBytes: number
+  maxFramesPerSecond: number
+  maxClients: number
+}
+
+export interface TelemetryClientOptions {
+  url: string
+  onFrame?: (frame: MapFrame) => void
+  onJson?: (message: unknown) => void
+  onDropped?: (reason: string) => void
+  onError?: (error: unknown) => void
+  /** Injected for tests; defaults to the global WebSocket constructor. */
+  WebSocketImpl?: typeof WebSocket
+}
+
+export interface TelemetryClient {
+  close: () => void
+  readonly socket: WebSocket | null
+}
+
+export const DEFAULT_FRAME_STREAM = '/api/events/frame-stream'
+
+/** Open the binary frame stream; malformed frames are dropped, never thrown. */
+export function createTelemetryClient(options: TelemetryClientOptions): TelemetryClient {
+  const Impl = options.WebSocketImpl ?? (typeof WebSocket !== 'undefined' ? WebSocket : null)
+  if (!Impl) return { close: () => {}, socket: null }
+
+  const socket = new Impl(options.url)
+  socket.binaryType = 'arraybuffer'
+
+  socket.onmessage = (event: MessageEvent) => {
+    const data = event.data
+    if (data instanceof ArrayBuffer) {
+      const result = verifyFrame(new Uint8Array(data))
+      if (!result.ok) {
+        options.onDropped?.(result.error ?? 'malformed frame')
+        return
+      }
+      options.onFrame?.(result.frame as MapFrame)
+      return
+    }
+    if (ArrayBuffer.isView(data)) {
+      const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      const result = verifyFrame(view)
+      if (!result.ok) options.onDropped?.(result.error ?? 'malformed frame')
+      else options.onFrame?.(result.frame as MapFrame)
+      return
+    }
+    try {
+      options.onJson?.(JSON.parse(String(data)))
+    } catch {
+      options.onDropped?.('unparseable JSON control message')
+    }
+  }
+  socket.onerror = (error) => options.onError?.(error)
+
+  return { socket, close: () => socket.close() }
+}
+
+/** Fetch the JSON discovery/config document. */
+export async function fetchTelemetryConfig(baseUrl = ''): Promise<TelemetryConfig> {
+  const response = await fetch(`${baseUrl}/api/events/frames/config`, {
+    headers: { Accept: 'application/json' },
+  })
+  if (!response.ok) throw new Error(`telemetry config failed: ${response.status}`)
+  return (await response.json()) as TelemetryConfig
+}
+
+/** HTTP ingest fallback for clients without WebSocket support. */
+export async function postTelemetryFrame(frame: Uint8Array, baseUrl = ''): Promise<boolean> {
+  const response = await fetch(`${baseUrl}/api/events/frames`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: frame as unknown as BodyInit,
+  })
+  return response.status === 202
+}

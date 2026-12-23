@@ -39,4 +39,8 @@ describe("Soroban storage budget estimator", () => {
 
     expect(result.packed.bytes).toBeLessThan(result.normalized.bytes);
   });
+
+  it("rejects invalid negative budget entries", () => {
+    expect(() => estimateSorobanStorageBudget([{ key: "x", bytes: -1, reads: 0, writes: 1, ttlLedgers: 1 }])).toThrow();
+  });
 });
