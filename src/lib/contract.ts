@@ -1536,7 +1536,7 @@ export async function resolveRequest(requester, requestId, wallet) {
     args: [scv(requester, { type: "address" }), scv(Number(requestId), { type: "u64" })],
   });
 
-  await sendWrite(tx, wallet, "resolve_request");
+  return await sendWrite(tx, wallet, "resolve_request");
 }
 
 export async function cancelRequest(requester, requestId, wallet) {
@@ -1550,7 +1550,7 @@ export async function cancelRequest(requester, requestId, wallet) {
     args: [scv(requester, { type: "address" }), scv(Number(requestId), { type: "u64" })],
   });
 
-  await sendWrite(tx, wallet, "cancel_request");
+  return await sendWrite(tx, wallet, "cancel_request");
 }
 
 // Enhanced record function with CORS protection and cryptographic material safety

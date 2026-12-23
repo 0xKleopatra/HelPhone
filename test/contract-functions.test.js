@@ -215,7 +215,7 @@ describe("contract.js — transaction submission and resolution", () => {
 
     await expect(
       resolveRequest(REQUESTER, 42, makeWallet()),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ hash: TX_HASH, status: "SUCCESS" });
 
     expect(server.simulateTransaction).toHaveBeenCalledTimes(1);
     expect(server.sendTransaction).toHaveBeenCalledTimes(1);

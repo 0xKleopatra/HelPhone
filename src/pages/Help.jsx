@@ -2940,7 +2940,11 @@ export default function Help() {
       // [Refactor] Overhaul prevStatus to prevent stale closures causing ghost renders
       const prevStatus = requestStatus;
       try {
-        await cancelRequest(address, requestId, StellarWalletsKit);
+        await executeDispatchMutation({
+          incidentId: requestId,
+          operation: "cancel_request",
+          execute: () => cancelRequest(address, requestId, StellarWalletsKit),
+        });
         setRequestStatus("Cancelled");
       } catch (err) {
         setRequestStatus(prevStatus);
@@ -5293,11 +5297,15 @@ export default function Help() {
               overlayActive={hasHelpOverlays}
               onResolve={async () => {
                 try {
-                  await resolveRequest(
-                    activeWalletAddress,
-                    requestId,
-                    StellarWalletsKit,
-                  );
+                  await executeDispatchMutation({
+                    incidentId: requestId,
+                    operation: "resolve_request",
+                    execute: () => resolveRequest(
+                      activeWalletAddress,
+                      requestId,
+                      StellarWalletsKit,
+                    ),
+                  });
                   setRequestStatus("Resolved");
                 } catch (err) {
                   alert("Could not resolve: " + (err.message || ""));
